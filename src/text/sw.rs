@@ -1,6 +1,6 @@
 // Swahili (Kiswahili): an exhaustive match over the same messages as en.rs (the reference).
 // Photon's arms are Photon's Swahili (photon 9a93f16c, src/ui/lang/sw.rs); ferros's arms are ferros's, in its lower-case voice, pending a native speaker's review.
-// Photon's sw.rs falls back to English for SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, so those six are translated here from Photon's English.
+// Photon's sw.rs falls back to English for SelectedDevice and SelectedBy, so those two are translated here from Photon's English.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -29,8 +29,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Je, kifaa chako kipya ni kijani angavu?"),
         Msg::YesPill => o.write_str("Ndiyo"),
         Msg::NoPill => o.write_str("Hapana"),
-        Msg::AddLookFgtw => o.write_str("Hakiko karibu? Tafuta kupitia fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Inatafuta pia kupitia fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("kifaa kwenye mtandao huu kinaomba kujiunga"),
         Msg::AddAsking => o.write_str("ongeza kifaa: vifaa vinavyoomba kujiunga"),
@@ -52,8 +50,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Kimechaguliwa!"),
         Msg::JoinerConfirmOther => o.write_str("Thibitisha kwenye kifaa chako kingine ili kumaliza."),
         Msg::LaunchJoinConfirmNote => o.write_str("Utathibitisha kuongezwa kwenye kifaa hicho."),
-        Msg::JoinAskFgtw => o.write_str("Vifaa vyangu haviko karibu: omba kupitia fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Imeombwa kupitia fgtw.org: andika maneno kwenye kifaa chako kingine"),
         Msg::HandlesDontMatch => o.write_str("hayo mawili hayalingani\nsahihisha jina na ujaribu tena"),
         Msg::DeviceBrandedHint => o.write_str("Maunzi haya bado yamesajiliwa kwenye kundi lingine.\nMmiliki wake anaweza kuyaachia kwa Achia kwenye ukurasa wake wa Kundi."),
         // ---- ferros's: the joining device ----

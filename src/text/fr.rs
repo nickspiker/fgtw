@@ -1,6 +1,6 @@
 // French: an exhaustive match over the same messages as en.rs (the reference).
 // Photon's arms are Photon's French (photon 9a93f16c, src/ui/lang/fr.rs); ferros's arms are ferros's, in its lower-case voice.
-// Photon's fr.rs falls back to English for SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, so those six are translated here from Photon's English.
+// Photon's fr.rs falls back to English for SelectedDevice and SelectedBy, so those two are translated here from Photon's English.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -37,8 +37,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Ton nouvel appareil est-il vert vif ?"),
         Msg::YesPill => o.write_str("Oui"),
         Msg::NoPill => o.write_str("Non"),
-        Msg::AddLookFgtw => o.write_str("Pas à proximité ? Cherche via fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Recherche aussi via fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("un appareil de ce réseau demande à rejoindre"),
         Msg::AddAsking => o.write_str("ajouter un appareil : appareils qui demandent à rejoindre"),
@@ -60,8 +58,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Sélectionné !"),
         Msg::JoinerConfirmOther => o.write_str("Confirme sur ton autre appareil pour terminer."),
         Msg::LaunchJoinConfirmNote => o.write_str("Tu confirmeras l\u{2019}ajout sur cet appareil-là."),
-        Msg::JoinAskFgtw => o.write_str("Mes appareils ne sont pas à proximité : demander via fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Demandé via fgtw.org : écris les mots sur ton autre appareil"),
         Msg::HandlesDontMatch => o.write_str("les deux ne correspondent pas\ncorrige le nom et réessaie"),
         Msg::DeviceBrandedHint => o.write_str("Ce matériel est encore enregistré auprès d\u{2019}une autre flotte.\nSon propriétaire peut le libérer avec Libérer sur sa page Flotte."),
         // ---- ferros's: the joining device ----

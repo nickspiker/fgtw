@@ -1,6 +1,6 @@
 // Polish: an exhaustive match over the same messages as en.rs (the reference).
 // Photon's arms are Photon's Polish (photon 9a93f16c, src/ui/lang/pl.rs); ferros's arms are ferros's, in its lower-case voice.
-// Photon's pl.rs falls back to English for SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, so those six are translated here from Photon's English.
+// Photon's pl.rs falls back to English for SelectedDevice and SelectedBy, so those two are translated here from Photon's English.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -48,8 +48,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Czy twoje nowe urządzenie świeci na jaskrawozielono?"),
         Msg::YesPill => o.write_str("Tak"),
         Msg::NoPill => o.write_str("Nie"),
-        Msg::AddLookFgtw => o.write_str("Nie w pobliżu? Szukaj przez fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Szukanie także przez fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("urządzenie w tej sieci prosi o dołączenie"),
         Msg::AddAsking => o.write_str("dodaj urządzenie: urządzenia proszące o dołączenie"),
@@ -71,8 +69,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Wybrane!"),
         Msg::JoinerConfirmOther => o.write_str("Potwierdź na drugim urządzeniu, by zakończyć."),
         Msg::LaunchJoinConfirmNote => o.write_str("Dodanie potwierdzisz na tamtym urządzeniu."),
-        Msg::JoinAskFgtw => o.write_str("Moich urządzeń nie ma w pobliżu: poproś przez fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Poproszono przez fgtw.org: wpisz słowa na drugim urządzeniu"),
         Msg::HandlesDontMatch => o.write_str("te dwie się nie zgadzają\npopraw nazwę i spróbuj ponownie"),
         Msg::DeviceBrandedHint => o.write_str("Ten sprzęt jest wciąż zarejestrowany w innej flocie.\nJej właściciel może go zwolnić przyciskiem Zwolnij na swojej stronie Flota."),
         // ---- ferros's: the joining device ----

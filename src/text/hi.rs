@@ -1,5 +1,5 @@
 // Hindi: an exhaustive match over the same messages as en.rs (the reference).
-// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/hi.rs); SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, which Photon's hi.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, vocabulary following Photon's (बेड़ा, पहचान, हैंडल, मंज़ूर, मना, शब्द), addressing the person as «तुम» as Photon does.
+// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/hi.rs); SelectedDevice and SelectedBy, which Photon's hi.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, vocabulary following Photon's (बेड़ा, पहचान, हैंडल, मंज़ूर, मना, शब्द), addressing the person as «तुम» as Photon does.
 // Devanagari has no letter case: ferros's labels and states stay short and bare (its voice), sentences where a person is asked or told something whole end with a danda.
 use super::Msg;
 use core::fmt::{self, Write};
@@ -29,8 +29,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("क्या तुम्हारा नया डिवाइस चमकीला हरा है?"),
         Msg::YesPill => o.write_str("हाँ"),
         Msg::NoPill => o.write_str("नहीं"),
-        Msg::AddLookFgtw => o.write_str("पास में नहीं? fgtw.org से ढूँढो"),
-        Msg::AddLookingFgtw => o.write_str("fgtw.org से भी ढूँढा जा रहा है"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("इस नेटवर्क पर एक डिवाइस जुड़ना चाहता है"),
         Msg::AddAsking => o.write_str("डिवाइस जोड़ो: जुड़ना चाहने वाले डिवाइस"),
@@ -52,8 +50,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("चुन लिया!"),
         Msg::JoinerConfirmOther => o.write_str("पूरा करने के लिए अपने दूसरे डिवाइस पर पुष्टि करो।"),
         Msg::LaunchJoinConfirmNote => o.write_str("जोड़ने की पुष्टि उसी डिवाइस पर करनी होगी।"),
-        Msg::JoinAskFgtw => o.write_str("मेरे डिवाइस पास में नहीं हैं: fgtw.org से पूछो"),
-        Msg::JoinAskedFgtw => o.write_str("fgtw.org से पूछा: अपने दूसरे डिवाइस पर शब्द लिखो"),
         Msg::HandlesDontMatch => o.write_str("दोनों मेल नहीं खाते\nनाम ठीक करो और फिर से कोशिश करो"),
         Msg::DeviceBrandedHint => o.write_str("यह हार्डवेयर अब भी किसी और बेड़े में दर्ज है।\nइसके मालिक अपने बेड़ा पन्ने पर आज़ाद करो दबाकर इसे आज़ाद कर सकते हैं।"),
         // ---- ferros's: the joining device ----

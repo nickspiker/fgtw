@@ -1,5 +1,5 @@
 // Māori (te reo Māori): the translation of en.rs, the reference.
-// Photon's arms are Photon's own Māori (photon 9a93f16c, src/ui/lang/mi.rs); where Photon falls back to English (SelectedDevice, SelectedBy and the four fgtw.org lines) the Māori is written here in Photon's vocabulary (kāhui, tuakiri, pūrere, here, whakaae, whakakāhore, ngā kupu). ferros's arms are ferros's, in its lower-case voice.
+// Photon's arms are Photon's own Māori (photon 9a93f16c, src/ui/lang/mi.rs); where Photon falls back to English (SelectedDevice and SelectedBy) the Māori is written here in Photon's vocabulary (kāhui, tuakiri, pūrere, here, whakaae, whakakāhore, ngā kupu). ferros's arms are ferros's, in its lower-case voice.
 // The Māori wording, Photon's and ferros's alike, still needs a native speaker's review.
 use super::Msg;
 use core::fmt::{self, Write};
@@ -29,8 +29,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Kei te k\u{0101}k\u{0101}riki kanapa t\u{014D} p\u{016B}rere hou?"),
         Msg::YesPill => o.write_str("\u{0100}e"),
         Msg::NoPill => o.write_str("K\u{0101}o"),
-        Msg::AddLookFgtw => o.write_str("Kāore i te pātata? Rapua mā fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("E rapu ana mā fgtw.org hoki"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("e tono ana tētahi pūrere i tēnei whatunga kia hono"),
         Msg::AddAsking => o.write_str("tāpiri pūrere: ngā pūrere e tono ana kia hono"),
@@ -52,8 +50,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Kua tīpakohia!"),
         Msg::JoinerConfirmOther => o.write_str("Whakaūngia i tō pūrere kē kia oti."),
         Msg::LaunchJoinConfirmNote => o.write_str("Māu te tāpiri e whakaū i taua pūrere."),
-        Msg::JoinAskFgtw => o.write_str("Kāore ōku pūrere i te pātata: tonoa mā fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Kua tono mā fgtw.org: tāurua ngā kupu i tō pūrere kē"),
         Msg::HandlesDontMatch => o.write_str("kāore e ōrite ana ngā mea e rua\nwhakatikahia te ingoa ka ngana anō"),
         Msg::DeviceBrandedHint => o.write_str("Kei te r\u{0113}hita tonu t\u{0113}nei taputapu ki t\u{0113}tahi atu k\u{0101}hui.\nKa taea e t\u{014D}na rangatira te wewete, m\u{0101} te Tuku i t\u{014D} r\u{0101}tou wh\u{0101}rangi K\u{0101}hui."),
         // ---- ferros's: the joining device ----

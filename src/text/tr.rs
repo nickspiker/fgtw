@@ -1,5 +1,5 @@
 // Turkish: an exhaustive match over the same messages as en.rs (the reference).
-// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/tr.rs); SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, which Photon's tr.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, in its lower-case voice, a best-effort translation pending native-speaker review, vocabulary following Photon's (filo, handle, kimlik, cihaz, kelimeler, onayla, reddet).
+// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/tr.rs); SelectedDevice and SelectedBy, which Photon's tr.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, in its lower-case voice, a best-effort translation pending native-speaker review, vocabulary following Photon's (filo, handle, kimlik, cihaz, kelimeler, onayla, reddet).
 // As in Photon's tr.rs, no suffix is glued to an inserted name (its last vowel is unknown when this is compiled): each sentence keeps the name bare.
 use super::Msg;
 use core::fmt::{self, Write};
@@ -29,8 +29,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Yeni cihazın parlak yeşil mi?"),
         Msg::YesPill => o.write_str("Evet"),
         Msg::NoPill => o.write_str("Hayır"),
-        Msg::AddLookFgtw => o.write_str("Yakında değil mi? fgtw.org üzerinden ara"),
-        Msg::AddLookingFgtw => o.write_str("fgtw.org üzerinden de aranıyor"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("bu ağdaki bir cihaz katılmak istiyor"),
         Msg::AddAsking => o.write_str("cihaz ekle: katılmak isteyen cihazlar"),
@@ -52,8 +50,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Seçildi!"),
         Msg::JoinerConfirmOther => o.write_str("Bitirmek için diğer cihazında onayla."),
         Msg::LaunchJoinConfirmNote => o.write_str("Eklemeyi o cihazda onaylayacaksın."),
-        Msg::JoinAskFgtw => o.write_str("Cihazlarım yakında değil: fgtw.org üzerinden sor"),
-        Msg::JoinAskedFgtw => o.write_str("fgtw.org üzerinden soruldu: kelimeleri diğer cihazında yaz"),
         Msg::HandlesDontMatch => o.write_str("ikisi eşleşmiyor\nadı düzelt ve tekrar dene"),
         Msg::DeviceBrandedHint => o.write_str("Bu donanım hâlâ başka bir filoya kayıtlı.\nSahibi onu kendi Filo sayfasındaki Serbest bırak ile serbest bırakabilir."),
         // ---- ferros's: the joining device ----

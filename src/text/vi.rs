@@ -1,5 +1,5 @@
 // Vietnamese: an exhaustive match over the same messages as en.rs (the reference).
-// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/vi.rs); SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, which Photon's vi.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, in its lower-case voice, a best-effort translation pending native-speaker review, vocabulary following Photon's (đội, handle, danh tính, thiết bị, các từ, duyệt, từ chối).
+// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/vi.rs); SelectedDevice and SelectedBy, which Photon's vi.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, in its lower-case voice, a best-effort translation pending native-speaker review, vocabulary following Photon's (đội, handle, danh tính, thiết bị, các từ, duyệt, từ chối).
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -28,8 +28,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Thiết bị mới của bạn có đang sáng màu xanh lá không?"),
         Msg::YesPill => o.write_str("Có"),
         Msg::NoPill => o.write_str("Không"),
-        Msg::AddLookFgtw => o.write_str("Không ở gần? Tìm qua fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Cũng đang tìm qua fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("một thiết bị trên mạng này đang xin gia nhập"),
         Msg::AddAsking => o.write_str("thêm thiết bị: các thiết bị đang xin gia nhập"),
@@ -51,8 +49,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Đã chọn!"),
         Msg::JoinerConfirmOther => o.write_str("Xác nhận trên thiết bị kia của bạn để hoàn tất."),
         Msg::LaunchJoinConfirmNote => o.write_str("Bạn sẽ xác nhận việc thêm trên thiết bị đó."),
-        Msg::JoinAskFgtw => o.write_str("Thiết bị của tôi không ở gần: hỏi qua fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Đã hỏi qua fgtw.org: gõ các từ trên thiết bị kia của bạn"),
         Msg::HandlesDontMatch => o.write_str("hai lần không khớp\nsửa tên rồi thử lại"),
         Msg::DeviceBrandedHint => o.write_str("Phần cứng này vẫn được đăng ký trong một đội khác.\nChủ của nó có thể giải phóng nó bằng Giải phóng trên trang Đội của họ."),
         // ---- ferros's: the joining device ----

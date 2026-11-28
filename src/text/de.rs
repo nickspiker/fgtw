@@ -1,6 +1,6 @@
 // German: an exhaustive match over the same messages as en.rs (the reference).
 // Photon's arms are Photon's German (photon 9a93f16c, src/ui/lang/de.rs); ferros's arms are ferros's, in its lower-case voice, nouns keeping their capitals.
-// Photon's de.rs falls back to English for SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, so those six are translated here from Photon's English.
+// Photon's de.rs falls back to English for SelectedDevice and SelectedBy, so those two are translated here from Photon's English.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -35,8 +35,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Leuchtet dein neues Gerät hellgrün?"),
         Msg::YesPill => o.write_str("Ja"),
         Msg::NoPill => o.write_str("Nein"),
-        Msg::AddLookFgtw => o.write_str("Nicht in der Nähe? Über fgtw.org suchen"),
-        Msg::AddLookingFgtw => o.write_str("Suche auch über fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("ein Gerät in diesem Netz will beitreten"),
         Msg::AddAsking => o.write_str("Gerät hinzufügen: Geräte, die beitreten wollen"),
@@ -58,8 +56,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Ausgewählt!"),
         Msg::JoinerConfirmOther => o.write_str("Bestätige auf deinem anderen Gerät, dann ist es fertig."),
         Msg::LaunchJoinConfirmNote => o.write_str("Du bestätigst das Hinzufügen auf jenem Gerät."),
-        Msg::JoinAskFgtw => o.write_str("Meine Geräte sind nicht in der Nähe: über fgtw.org fragen"),
-        Msg::JoinAskedFgtw => o.write_str("Über fgtw.org gefragt: tippe die Wörter auf deinem anderen Gerät ein"),
         Msg::HandlesDontMatch => o.write_str("die beiden stimmen nicht überein\nkorrigiere den Namen und versuch es nochmal"),
         Msg::DeviceBrandedHint => o.write_str("Diese Hardware ist noch auf eine andere Flotte registriert.\nWer sie besitzt, kann sie mit Freigeben auf der eigenen Flotten-Seite freigeben."),
         // ---- ferros's: the joining device ----

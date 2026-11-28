@@ -244,9 +244,6 @@ pub enum Msg<'a> {
     /// Photon's. One-line. Its answers.
     YesPill,
     NoPill,
-    /// Photon's. One-line. The add screen's opt-in to fgtw.org's binding requests (devices that are not nearby), and its state after the tap.
-    AddLookFgtw,
-    AddLookingFgtw,
     // ---- adding a device: the member's side (ferros's Fleet page) ----
     /// ferros's. Wrapping. A device on this network asks to join (under the add button).
     DeviceAsksToJoin,
@@ -279,9 +276,6 @@ pub enum Msg<'a> {
     JoinerConfirmOther,
     /// Photon's. Wrapping. On the joining device's words screen.
     LaunchJoinConfirmNote,
-    /// Photon's. One-line. The joining device's opt-in to the bootstrap mailbox (its binding request goes to fgtw.org only on this tap), and its state after.
-    JoinAskFgtw,
-    JoinAskedFgtw,
     /// Photon's. Wrapping. Minting: the handle typed again differs from the first.
     HandlesDontMatch,
     /// Photon's. Wrapping. Attest refused: the hardware is still registered to another fleet.
@@ -484,8 +478,6 @@ mod tests {
         add(Msg::IsNewDeviceGreen, 0, false);
         add(Msg::YesPill, 0, true);
         add(Msg::NoPill, 0, true);
-        add(Msg::AddLookFgtw, 0, true);
-        add(Msg::AddLookingFgtw, 0, true);
         add(Msg::DeviceAsksToJoin, 0, false);
         add(Msg::AddAsking, 0, true);
         add(Msg::AddSelected, 0, true);
@@ -505,8 +497,6 @@ mod tests {
         add(Msg::JoinerSelected, 0, true);
         add(Msg::JoinerConfirmOther, 0, false);
         add(Msg::LaunchJoinConfirmNote, 0, false);
-        add(Msg::JoinAskFgtw, 0, true);
-        add(Msg::JoinAskedFgtw, 0, true);
         add(Msg::HandlesDontMatch, 0, false);
         add(Msg::DeviceBrandedHint, 0, false);
         add(Msg::UseExistingDevice, 0, false);

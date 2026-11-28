@@ -28,8 +28,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Is your new device bright green?"),
         Msg::YesPill => o.write_str("Yes"),
         Msg::NoPill => o.write_str("No"),
-        Msg::AddLookFgtw => o.write_str("Not nearby? Look through fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Looking through fgtw.org too"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("a device on this network is asking to join"),
         Msg::AddAsking => o.write_str("add a device: devices asking to join"),
@@ -51,8 +49,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Selected!"),
         Msg::JoinerConfirmOther => o.write_str("Confirm on your other device to finish."),
         Msg::LaunchJoinConfirmNote => o.write_str("You'll confirm the add on that device."),
-        Msg::JoinAskFgtw => o.write_str("My devices aren't nearby: ask through fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Asked through fgtw.org: type the words on your other device"),
         Msg::HandlesDontMatch => o.write_str("the two don't match\nfix the name and try again"),
         Msg::DeviceBrandedHint => o.write_str("This hardware is still registered to another fleet.\nIts owner can free it with Release on their Fleet page."),
         // ---- ferros's: the joining device ----

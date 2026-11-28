@@ -1,5 +1,5 @@
 // Russian: an exhaustive match over the same messages as en.rs (the reference).
-// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/ru.rs); SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, which Photon's ru.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, in its lower-case voice, vocabulary following Photon's (флот, личность, handle, одобрить, отклонить, слова), addressing the person as «ты» as Photon does. A device's name never takes a case ending: «устройство» before it carries the case.
+// Photon's arms are Photon's words (photon 9a93f16c, src/ui/lang/ru.rs); SelectedDevice and SelectedBy, which Photon's ru.rs still shows in English, are translated here from Photon's English. ferros's arms are ferros's, in its lower-case voice, vocabulary following Photon's (флот, личность, handle, одобрить, отклонить, слова), addressing the person as «ты» as Photon does. A device's name never takes a case ending: «устройство» before it carries the case.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -34,8 +34,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Твоё новое устройство светится ярко-зелёным?"),
         Msg::YesPill => o.write_str("Да"),
         Msg::NoPill => o.write_str("Нет"),
-        Msg::AddLookFgtw => o.write_str("Не рядом? Искать через fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Ищем и через fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("устройство в этой сети просится во флот"),
         Msg::AddAsking => o.write_str("добавить устройство: устройства, которые просятся во флот"),
@@ -57,8 +55,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Выбрано!"),
         Msg::JoinerConfirmOther => o.write_str("Подтверди на другом своём устройстве, чтобы закончить."),
         Msg::LaunchJoinConfirmNote => o.write_str("Добавление ты подтвердишь на том устройстве."),
-        Msg::JoinAskFgtw => o.write_str("Моих устройств нет рядом: спросить через fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Спросили через fgtw.org: введи слова на другом своём устройстве"),
         Msg::HandlesDontMatch => o.write_str("они не совпадают\nисправь имя и попробуй снова"),
         Msg::DeviceBrandedHint => o.write_str("Это железо всё ещё зарегистрировано в другом флоте.\nВладелец того флота может освободить его кнопкой Освободить на своей странице Флота."),
         // ---- ferros's: the joining device ----

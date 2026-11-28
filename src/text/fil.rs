@@ -1,5 +1,5 @@
 // Filipino: the translation of en.rs, the reference.
-// Photon's arms are Photon's own Filipino (photon 9a93f16c, src/ui/lang/fil.rs); where Photon falls back to English (SelectedDevice, SelectedBy and the four fgtw.org lines) the Filipino is written here in Photon's vocabulary (armada, pagkakakilanlan, device, ibigkis, aprubahan, tanggihan, mga salita). ferros's arms are ferros's, in its lower-case voice, pending a native speaker's review.
+// Photon's arms are Photon's own Filipino (photon 9a93f16c, src/ui/lang/fil.rs); where Photon falls back to English (SelectedDevice and SelectedBy) the Filipino is written here in Photon's vocabulary (armada, pagkakakilanlan, device, ibigkis, aprubahan, tanggihan, mga salita). ferros's arms are ferros's, in its lower-case voice, pending a native speaker's review.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -28,8 +28,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Matingkad na berde na ba ang bago mong device?"),
         Msg::YesPill => o.write_str("Oo"),
         Msg::NoPill => o.write_str("Hindi"),
-        Msg::AddLookFgtw => o.write_str("Wala sa malapit? Maghanap sa fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Naghahanap din sa fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("may device sa network na ito na humihiling sumali"),
         Msg::AddAsking => o.write_str("magdagdag ng device: mga device na humihiling sumali"),
@@ -51,8 +49,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Napili!"),
         Msg::JoinerConfirmOther => o.write_str("Kumpirmahin sa kabilang device mo para matapos."),
         Msg::LaunchJoinConfirmNote => o.write_str("Sa device na iyon mo kukumpirmahin ang pagdagdag."),
-        Msg::JoinAskFgtw => o.write_str("Wala sa malapit ang mga device ko: humiling sa fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Humiling na sa fgtw.org: i-type ang mga salita sa kabilang device mo"),
         Msg::HandlesDontMatch => o.write_str("hindi magkatugma ang dalawa\nayusin ang pangalan at subukan ulit"),
         Msg::DeviceBrandedHint => o.write_str("Nakarehistro pa ang hardware na ito sa ibang armada.\nMapapalaya ito ng may-ari nito gamit ang Pakawalan sa pahina nilang Armada."),
         // ---- ferros's: the joining device ----

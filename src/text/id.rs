@@ -1,6 +1,6 @@
 // Indonesian: an exhaustive match over the same messages as en.rs (the reference).
 // Photon's arms are Photon's Indonesian (photon 9a93f16c, src/ui/lang/id.rs); ferros's arms are ferros's, in its lower-case voice, pending a native speaker's review.
-// Photon's id.rs falls back to English for SelectedDevice, SelectedBy, JoinAskFgtw, JoinAskedFgtw, AddLookFgtw and AddLookingFgtw, so those six are translated here from Photon's English.
+// Photon's id.rs falls back to English for SelectedDevice and SelectedBy, so those two are translated here from Photon's English.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -29,8 +29,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("Apakah perangkat barumu hijau terang?"),
         Msg::YesPill => o.write_str("Ya"),
         Msg::NoPill => o.write_str("Tidak"),
-        Msg::AddLookFgtw => o.write_str("Tidak di dekat sini? Cari lewat fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Juga mencari lewat fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("sebuah perangkat di jaringan ini minta bergabung"),
         Msg::AddAsking => o.write_str("tambah perangkat: perangkat yang minta bergabung"),
@@ -52,8 +50,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("Terpilih!"),
         Msg::JoinerConfirmOther => o.write_str("Konfirmasi di perangkatmu yang lain untuk menyelesaikannya."),
         Msg::LaunchJoinConfirmNote => o.write_str("Kamu akan mengonfirmasi penambahannya di perangkat itu."),
-        Msg::JoinAskFgtw => o.write_str("Perangkatku tidak di dekat sini: minta lewat fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Sudah diminta lewat fgtw.org: ketik kata-katanya di perangkatmu yang lain"),
         Msg::HandlesDontMatch => o.write_str("keduanya tidak cocok\nperbaiki namanya dan coba lagi"),
         Msg::DeviceBrandedHint => o.write_str("Perangkat keras ini masih terdaftar di armada lain.\nPemiliknya bisa membebaskannya dengan Lepas di halaman Armada miliknya."),
         // ---- ferros's: the joining device ----

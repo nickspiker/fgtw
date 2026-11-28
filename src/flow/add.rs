@@ -1,5 +1,5 @@
 //! Adding a device, the sponsor's side (photon docs/lifecycle.md, docs/pairing-v2.md), written once for every app.
-//! The Fleet page shown opens the flow; candidates come from binding requests heard on the LAN, BLE beacons, and fgtw.org's registry when the person asks for it.
+//! The Fleet page shown opens the flow; candidates come from binding requests handed to this device (over this network or the internet), BLE beacons, and fgtw.org's registry, read by itself as the last rung (nothing offered the hearing window after the page opens, or a beacon no held request explains) and never at a button that sends the person there.
 //! An NFC tap or the newcomer's typed words add at once; a touch on a row only picks it, and Yes adds it.
 //! The add binds, hands the chain to the fleet, grows the fan-out to the live members (never a locked one) and hands the grown key out, while the screen is already back on the Fleet page.
 
@@ -119,8 +119,10 @@ pub struct Add {
     nomatch_asked: bool,
     /// The words typed so far, matched again whenever the candidates change (a device that answers after the last keystroke still lands). Never saved.
     typed: String,
-    /// The person asked to look farther on this page (the button, or words that matched nothing): a list-may-have-changed hint reads again.
+    /// This page has read fgtw.org (its own edge, words that matched nothing, or the app's button): a list-may-have-changed hint reads again.
     looked: bool,
+    /// When this page reads fgtw.org by itself if it still has nothing to offer (the last rung): set when the page opens, cleared once it fires or something is heard.
+    far_at: Option<i64>,
     /// resume() came before the members: it runs when they arrive.
     resume_pending: bool,
     selected: Option<Key>,
@@ -159,6 +161,7 @@ impl Add {
             nomatch_asked: false,
             typed: String::new(),
             looked: false,
+            far_at: None,
             resume_pending: false,
             selected: None,
             select_build: None,
@@ -199,6 +202,10 @@ impl Add {
         let ble: Vec<[u8; BEACON_UUID_LEN]> = self.heard_ble.iter().map(|(id, _)| *id).collect();
         let lan: Vec<Key> = self.heard_lan.iter().map(|(k, _)| *k).collect();
         self.cands = sponsor::candidates(reqs, &self.seed, &self.hp, &ble, &lan);
+        // Something to offer: the last rung is not needed.
+        if !self.cands.is_empty() {
+            self.far_at = None;
+        }
         if sponsor::contended(&self.cands) {
             self.contended = true;
         }
@@ -214,7 +221,7 @@ impl Add {
         }
         let reqs = self.lan.iter().chain(self.registry.iter()).map(|r| r.t + BINDREQ_FRESH_OSC);
         let near = self.heard_ble.iter().map(|(_, at)| at + NEARBY_OSC).chain(self.heard_lan.iter().map(|(_, at)| at + NEARBY_OSC));
-        reqs.chain(near).min().map(|t| (t, Wake::Lapse))
+        reqs.chain(near).chain(self.far_at).min().map(|t| (t, Wake::Lapse))
     }
 
     fn radios(&self) -> Action {
@@ -253,12 +260,17 @@ impl Add {
             Event::Page { shown } => self.page(shown, now, &mut s),
             Event::Frame { bytes, from } => self.on_frame(bytes, from, now, &mut s),
             Event::BeaconHeard { id } => {
+                let new = !self.heard_ble.iter().any(|(h, _)| *h == id);
                 match self.heard_ble.iter_mut().find(|(h, _)| *h == id) {
                     Some((_, at)) => *at = now,
                     None => self.heard_ble.push((id, now)),
                 }
                 self.rebuild(now);
                 self.rematch(false, &mut s);
+                // A beacon no held request explains may be a device of this fleet whose request reached only fgtw.org (it is not on this network and its hand over the network did not land): read the requests once on that edge, the request's own proof of proximity.
+                if new && self.open && !self.lan.iter().chain(self.registry.iter()).any(|r| crate::pair::beacon_matches(&id, &self.hp, &r.device_pubkey, r.t)) {
+                    self.look_farther(&mut s);
+                }
             }
             Event::LanHeard { device } => {
                 match self.heard_lan.iter_mut().find(|(k, _)| *k == device) {
@@ -271,6 +283,13 @@ impl Add {
             Event::Wake { reason: Wake::Lapse } => {
                 self.rebuild(now);
                 self.rematch(false, &mut s);
+                // The last rung, by itself: the page has been open the hearing window and nothing nearby or handed over the network offers a device, so fgtw.org's requests are read once (owner 2026-11-28: never a button that sends the person to the bootstrap).
+                if self.far_at.is_some_and(|at| now >= at) {
+                    self.far_at = None;
+                    if self.cands.is_empty() {
+                        self.look_farther(&mut s);
+                    }
+                }
             }
             Event::ListMayHaveChanged => {
                 if self.looked {
@@ -312,10 +331,7 @@ impl Add {
                     self.selected = None;
                     self.select_build = None;
                 }
-                UserOp::LookFarther => {
-                    self.looked = true;
-                    self.list(&mut s);
-                }
+                UserOp::LookFarther => self.look_farther(&mut s),
                 _ => {}
             },
             Event::Built { id, result } => self.on_built(id, result, &mut s),
@@ -357,6 +373,7 @@ impl Add {
             }
             self.open = true;
             self.last = None;
+            self.far_at = Some(now + super::join::UNHEARD_OSC);
             self.rebuild(now);
         } else {
             self.open = false;
@@ -365,6 +382,7 @@ impl Add {
             self.words = None;
             self.typed.clear();
             self.looked = false;
+            self.far_at = None;
         }
         s.push(self.radios());
     }
@@ -378,12 +396,14 @@ impl Add {
             return;
         }
         let device = req.device_pubkey;
+        // `from` is an address only for a request from this network: that is proximity, the device is nearby and may be picked by touch.
+        // A request handed over the internet (`from` None) is held like fgtw.org's copy: a Bluetooth beacon, an NFC tap or its words select it, never a touch on a row it earned by being far away.
         if let Some(addr) = from {
             s.push(Action::Seen { device, addr });
-        }
-        match self.heard_lan.iter_mut().find(|(k, _)| *k == device) {
-            Some((_, at)) => *at = now,
-            None => self.heard_lan.push((device, now)),
+            match self.heard_lan.iter_mut().find(|(k, _)| *k == device) {
+                Some((_, at)) => *at = now,
+                None => self.heard_lan.push((device, now)),
+            }
         }
         let offered = sponsor::offer_lan(&mut self.lan, req);
         self.rebuild(now);
@@ -392,6 +412,12 @@ impl Add {
         if offered == sponsor::Offered::New && self.open && !self.members.contains(&device) {
             s.push(Action::Note(Note::AsksToJoin { device }));
         }
+    }
+
+    /// Read fgtw.org's requests now, and again on every hint that they changed while this page stays open.
+    fn look_farther(&mut self, s: &mut Step) {
+        self.looked = true;
+        self.list(s);
     }
 
     fn list(&mut self, s: &mut Step) {

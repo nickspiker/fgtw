@@ -262,6 +262,8 @@ pub enum Event<'a> {
     Minted { t: i64, result: Result<&'a [u8], &'a str> },
     /// fgtw.org's registry answered the joiner's post: taken, or refused (`device_owned...` is the one-owner verdict, final).
     Posted { result: Result<(), &'a str> },
+    /// The answer to [`join::Do::HandFar`]: whether any device of the fleet took the request over the internet (a delivery its own transport confirmed).
+    FarHanded { reached: bool },
     /// A device of the fleet picked this joiner on its Fleet page; the app checked the sender folds as a live, unlocked member of a chain whose genesis is this identity's.
     Picked { by: Key },
     /// A chain whose genesis is this identity's folds this joiner in: it is a member.

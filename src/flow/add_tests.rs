@@ -10,6 +10,7 @@ use crate::keys::Keypair;
 const SEED: [u8; 32] = [7; 32];
 const HP: Key = [9; 32];
 const NOW: i64 = 1 << 44;
+const LAN: core::net::SocketAddr = core::net::SocketAddr::V4(core::net::SocketAddrV4::new(core::net::Ipv4Addr::new(192, 168, 1, 50), 4383));
 
 struct Rig {
     m: Add,
@@ -47,6 +48,12 @@ impl Rig {
 
     /// A joiner's request heard on the LAN.
     fn hear(&mut self, joiner: &Keypair, req: &BindRequest) -> Vec<Action> {
+        let frame = crate::protocol::bind_req(req, &HP, joiner, NOW).unwrap();
+        self.step(Event::Frame { bytes: &frame, from: Some(LAN) })
+    }
+
+    /// A joiner's request handed over the internet (no address on this network).
+    fn hear_far(&mut self, joiner: &Keypair, req: &BindRequest) -> Vec<Action> {
         let frame = crate::protocol::bind_req(req, &HP, joiner, NOW).unwrap();
         self.step(Event::Frame { bytes: &frame, from: None })
     }
@@ -264,7 +271,7 @@ fn the_screen_asks_to_be_woken_when_a_nearby_device_lapses() {
     rig.open();
     let j = joiner(0);
     let frame = crate::protocol::bind_req(&request(&j, &[0; 32]), &HP, &j, NOW).unwrap();
-    let s = rig.m.step(Event::Frame { bytes: &frame, from: None }, NOW);
+    let s = rig.m.step(Event::Frame { bytes: &frame, from: Some(LAN) }, NOW);
     assert_eq!(s.wake, Some((NOW + super::add::NEARBY_OSC, Wake::Lapse)));
 }
 
@@ -420,4 +427,56 @@ fn a_list_hint_reads_again_only_after_the_person_looked_farther() {
     rig.step(Event::Page { shown: false });
     rig.open();
     assert!(!rig.step(Event::ListMayHaveChanged).contains(&Action::Job(Job::ListRequests)), "a new page starts without the person's ask");
+}
+
+fn lists(a: &[Action]) -> bool {
+    a.contains(&Action::Job(Job::ListRequests))
+}
+
+#[test]
+fn a_request_handed_over_the_internet_is_held_but_never_picked_by_touch() {
+    let mut rig = Rig::new(1);
+    rig.open();
+    let j = joiner(0);
+    let dev = j.public.to_bytes();
+    let a = rig.hear_far(&j, &request(&j, &[0; 32]));
+    assert!(has_note(&a, Note::AsksToJoin { device: dev }), "the open page says it");
+    let row = rig.m.view().rows.into_iter().find(|r| r.device == dev).expect("held as a row");
+    assert!(!row.lan && !row.pickable, "far away is no proximity");
+    assert!(!rig.step(Event::User(UserOp::Touch { device: dev })).contains(&Action::PushChain { to: dev }));
+}
+
+#[test]
+fn the_page_reads_fgtw_org_by_itself_only_when_nothing_is_offered() {
+    let mut rig = Rig::new(1);
+    rig.open();
+    let at = NOW + super::join::UNHEARD_OSC;
+    assert!(!lists(&rig.m.step(Event::Wake { reason: Wake::Lapse }, at - 1).actions), "the window is still open");
+    let s = rig.m.step(Event::Wake { reason: Wake::Lapse }, at);
+    assert!(lists(&s.actions), "nothing heard: the last rung, with no button");
+    // Once is the edge; a later lapse with nothing new reads nothing more.
+    rig.step(Event::Listed { reqs: &[], owned_elsewhere: &[] });
+    assert!(!lists(&rig.m.step(Event::Wake { reason: Wake::Lapse }, at + 1).actions));
+
+    let mut rig = Rig::new(1);
+    rig.open();
+    let j = joiner(0);
+    rig.hear_far(&j, &request(&j, &[0; 32]));
+    assert!(!lists(&rig.m.step(Event::Wake { reason: Wake::Lapse }, at).actions), "a request in hand: fgtw.org stays out");
+}
+
+#[test]
+fn a_beacon_no_held_request_explains_reads_fgtw_org_once() {
+    let mut rig = Rig::new(1);
+    rig.open();
+    let id = [5; crate::pair::BEACON_UUID_LEN];
+    assert!(lists(&rig.step(Event::BeaconHeard { id })));
+    rig.step(Event::Listed { reqs: &[], owned_elsewhere: &[] });
+    assert!(!lists(&rig.step(Event::BeaconHeard { id })), "the same beacon again is no new edge");
+    // A beacon its held request explains reads nothing.
+    let j = joiner(0);
+    let req = request(&j, &[0; 32]);
+    rig.hear_far(&j, &req);
+    let ours = crate::pair::beacon_id(&HP, &j.public.to_bytes(), req.t);
+    assert!(!lists(&rig.step(Event::BeaconHeard { id: ours })));
 }

@@ -1,5 +1,5 @@
 // Spanish: the translation of en.rs, the reference.
-// Photon's arms are Photon's own Spanish (photon 9a93f16c, src/ui/lang/es.rs); where Photon falls back to English (SelectedDevice, SelectedBy and the four fgtw.org lines) the Spanish is written here in Photon's vocabulary. ferros's arms are ferros's, in its lower-case voice, pending a native speaker's review.
+// Photon's arms are Photon's own Spanish (photon 9a93f16c, src/ui/lang/es.rs); where Photon falls back to English (SelectedDevice and SelectedBy) the Spanish is written here in Photon's vocabulary. ferros's arms are ferros's, in its lower-case voice, pending a native speaker's review.
 use super::Msg;
 use core::fmt::{self, Write};
 
@@ -28,8 +28,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::IsNewDeviceGreen => o.write_str("\u{00BF}Tu nuevo dispositivo est\u{00E1} verde brillante?"),
         Msg::YesPill => o.write_str("S\u{00ED}"),
         Msg::NoPill => o.write_str("No"),
-        Msg::AddLookFgtw => o.write_str("¿No está cerca? Busca a través de fgtw.org"),
-        Msg::AddLookingFgtw => o.write_str("Buscando también a través de fgtw.org"),
         // ---- ferros's: adding a device ----
         Msg::DeviceAsksToJoin => o.write_str("un dispositivo en esta red pide unirse"),
         Msg::AddAsking => o.write_str("agregar dispositivo: dispositivos que piden unirse"),
@@ -51,8 +49,6 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinerSelected => o.write_str("¡Seleccionado!"),
         Msg::JoinerConfirmOther => o.write_str("Confirma en tu otro dispositivo para terminar."),
         Msg::LaunchJoinConfirmNote => o.write_str("Confirmarás la incorporación en ese dispositivo."),
-        Msg::JoinAskFgtw => o.write_str("Mis dispositivos no están cerca: pedir a través de fgtw.org"),
-        Msg::JoinAskedFgtw => o.write_str("Pedido a través de fgtw.org: escribe las palabras en tu otro dispositivo"),
         Msg::HandlesDontMatch => o.write_str("los dos no coinciden\ncorrige el nombre e inténtalo de nuevo"),
         Msg::DeviceBrandedHint => o.write_str("Este hardware sigue registrado en otra flota.\nQuien lo posee puede liberarlo con Liberar en su p\u{00E1}gina de Flota."),
         // ---- ferros's: the joining device ----

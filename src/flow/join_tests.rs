@@ -14,7 +14,7 @@ const FRAME: &[u8] = b"bind_req";
 
 /// Anything that reaches past this device: a request, a beacon, a radio, the registry, or the words.
 fn sends(a: &[Do]) -> bool {
-    a.iter().any(|d| matches!(d, Do::Mint | Do::Hand { .. } | Do::LanBeacon | Do::Ble(Some(_)) | Do::Nfc(Some(_)) | Do::PostRegistry | Do::Watch { .. }))
+    a.iter().any(|d| matches!(d, Do::Mint | Do::Hand { .. } | Do::HandFar { .. } | Do::LanBeacon | Do::Ble(Some(_)) | Do::Nfc(Some(_)) | Do::PostRegistry | Do::Watch { .. }))
 }
 
 fn posts(a: &[Do]) -> bool {
@@ -30,11 +30,13 @@ fn at_confirm() -> Join {
     j
 }
 
-/// Past the yes, its request minted at NOW.
+/// Past the yes, its request minted at NOW and handed over the internet to devices none of which took it (the fleet is offline).
 fn asking() -> Join {
     let mut j = at_confirm();
     j.step(Event::User(UserOp::Confirm { nfc_secret: NFC }), NOW);
-    j.step(Event::Minted { t: NOW, result: Ok(FRAME) }, NOW);
+    let s = j.step(Event::Minted { t: NOW, result: Ok(FRAME) }, NOW);
+    assert!(s.actions.contains(&Do::HandFar { frame: FRAME.to_vec() }));
+    j.step(Event::FarHanded { reached: false }, NOW);
     j
 }
 
@@ -50,6 +52,8 @@ fn nothing_leaves_the_device_before_the_yes() {
         Event::User(UserOp::ShowWords),
         Event::Minted { t: NOW, result: Ok(FRAME) },
         Event::Picked { by: FLEET },
+        Event::FarHanded { reached: true },
+        Event::FarHanded { reached: false },
         Event::InFleet,
     ];
     // While looking, then at the question: neither phase sends, beacons, serves or shows anything.
@@ -208,4 +212,32 @@ fn a_mint_that_fails_goes_back_to_the_question() {
     assert!(s.actions.contains(&Do::Note(JoinNote::MintFailed("no device key".into()))));
     assert!(s.actions.contains(&Do::Nfc(None)));
     assert_eq!(j.phase(), Phase::Confirm);
+}
+
+#[test]
+fn a_fleet_device_that_took_it_over_the_internet_keeps_fgtw_org_out() {
+    let mut j = at_confirm();
+    j.step(Event::User(UserOp::Confirm { nfc_secret: NFC }), NOW);
+    j.step(Event::Minted { t: NOW, result: Ok(FRAME) }, NOW);
+    assert!(!posts(&j.step(Event::FarHanded { reached: true }, NOW).actions));
+    let s = j.step(Event::Wake { reason: Wake::Unheard }, NOW + UNHEARD_OSC);
+    assert!(!posts(&s.actions), "a sponsor on another network holds it: fgtw.org stays out");
+    // A fresh stamp goes to the devices again, and a later "nobody" for it does not undo the device that took the first.
+    let s = j.step(Event::Wake { reason: Wake::Remint }, NOW + REMINT_OSC);
+    assert_eq!(s.actions, vec![Do::Mint]);
+    let s = j.step(Event::Minted { t: NOW + REMINT_OSC, result: Ok(FRAME) }, NOW + REMINT_OSC);
+    assert!(s.actions.contains(&Do::HandFar { frame: FRAME.to_vec() }));
+    assert!(!posts(&j.step(Event::FarHanded { reached: false }, NOW + REMINT_OSC).actions));
+}
+
+#[test]
+fn the_window_closing_before_the_internet_answers_waits_for_it() {
+    let mut j = at_confirm();
+    j.step(Event::User(UserOp::Confirm { nfc_secret: NFC }), NOW);
+    j.step(Event::Minted { t: NOW, result: Ok(FRAME) }, NOW);
+    let s = j.step(Event::Wake { reason: Wake::Unheard }, NOW + UNHEARD_OSC);
+    assert!(!posts(&s.actions), "the internet hand is still out");
+    let s = j.step(Event::FarHanded { reached: false }, NOW + UNHEARD_OSC + 1);
+    assert!(posts(&s.actions), "nobody on this network and nobody over the internet: the last rung");
+    assert!(s.actions.contains(&Do::Note(JoinNote::Unheard)));
 }

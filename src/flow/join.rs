@@ -1,8 +1,8 @@
 //! Joining a fleet, the new device's side (FLOWS.md stage 4; the owner's rules of 2026-11-22), written once for every app.
 //! The person types the handle once and taps attest; the app runs the memory-hard proof and the look-up (a question that rings nobody) and tells the machine what it found ([`Event::Looked`]).
 //! Only when the identity has a fleet and this device is unbound does the machine ask "are you sure?", and only the person's yes ([`UserOp::Confirm`]) lets anything out: before it no binding request is minted, nothing is handed to a fleet device, no tap secret is served, no BLE beacon is aired, no LAN beacon goes out under the handle, no words are shown and fgtw.org is not posted to.
-//! After the yes the request goes to the person's devices first: a beacon on this network (each fleet device that answers is handed the request), NFC and BLE.
-//! fgtw.org's registry is the last rung: it gets the request only on the edge "no fleet device heard on this network" ([`UNHEARD_OSC`] after the yes), or at once when the person asks for the words ([`UserOp::ShowWords`], "Not in range?").
+//! After the yes the request goes to the person's devices first: a beacon on this network (each fleet device that answers is handed the request), NFC, BLE, and over the internet to every device of the fleet by key ([`Do::HandFar`]), so a sponsor on another network holds it too.
+//! fgtw.org's registry is the last rung: it gets the request only on the edge "no fleet device heard on this network" ([`UNHEARD_OSC`] after the yes) when the internet hand reached none of them either, or at once when the person asks for the words ([`UserOp::ShowWords`], "Not in range?").
 //! The words are shown only behind that press (shoulder surfing).
 //! The machine keeps no state on disk: it holds the identity seed (a root), so a restart asks the question again.
 //! Its acts are its own enum ([`Do`]), not the members' [`super::Action`]: a joiner is not a member yet, and what it does (mint, beacon, post to the registry) is nothing a member does.
@@ -61,7 +61,7 @@ pub enum JoinNote {
     Busy,
     /// The request is out: tell the person how to finish (`text::Msg::JoinTogether`; the words only behind `text::Msg::JoinShowWords`).
     Asking,
-    /// No fleet device was heard on this network: the request went to fgtw.org's registry, the last rung.
+    /// No fleet device was heard on this network and none took the request over the internet: it went to fgtw.org's registry, the last rung.
     Unheard,
     /// fgtw.org says this device belongs to another identity's fleet: refused.
     Owned,
@@ -84,6 +84,9 @@ pub enum Do {
     Mint,
     /// Hand the request (a `bind_req` frame) to this fleet device, heard on this network: the app reaches it at the address it heard it from.
     Hand { to: Key, frame: Vec<u8> },
+    /// Hand the request to every device of the fleet wherever it is, over the internet: the app finds them by key (their published addresses, the relay to each) and answers [`Event::FarHanded`].
+    /// Its devices are the network; fgtw.org's registry is asked only when none of them takes it.
+    HandFar { frame: Vec<u8> },
     /// Beacon under the handle on this network once: every fleet device that hears it answers, and each answer comes back as [`Event::LanHeard`].
     LanBeacon,
     /// Air the BLE join beacon for this request stamp (`pair::beacon_id`), or stop.
@@ -155,12 +158,25 @@ pub struct Join {
     words: bool,
     selected_by: Option<Key>,
     remint_at: Option<i64>,
+    /// The request handed over the internet: out (no answer yet), taken by some device, or by none.
+    far: Far,
+    /// The hearing window closed with nobody heard while the internet hand was still out: its answer decides the registry.
+    unheard_due: bool,
+}
+
+/// Where the request handed over the internet stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Far {
+    Idle,
+    Out,
+    Reached,
+    Nobody,
 }
 
 impl Join {
     /// A join for device `me` with the identity seed derived from the handle typed. The look-up runs; tell it [`Event::Looked`] when it answers.
     pub fn new(me: Key, seed: [u8; 32]) -> Self {
-        Join { me, seed, phase: Phase::Looking, nfc: None, frame: None, t: None, minting: false, heard: Vec::new(), handed: Vec::new(), unheard_at: None, registry: false, posted: None, posting: false, words: false, selected_by: None, remint_at: None }
+        Join { me, seed, phase: Phase::Looking, nfc: None, frame: None, t: None, minting: false, heard: Vec::new(), handed: Vec::new(), unheard_at: None, registry: false, posted: None, posting: false, words: false, selected_by: None, remint_at: None, far: Far::Idle, unheard_due: false }
     }
 
     pub fn phase(&self) -> Phase {
@@ -245,8 +261,15 @@ impl Join {
                 if self.unheard_at.is_some_and(|at| now >= at) {
                     self.unheard_at = None;
                     if self.heard.is_empty() {
-                        s.push(Do::Note(JoinNote::Unheard));
-                        self.want_registry(&mut s);
+                        // Nobody on this network: fgtw.org only if the internet hand reached nobody either, and if that is still out its answer decides.
+                        match self.far {
+                            Far::Reached => {}
+                            Far::Out => self.unheard_due = true,
+                            Far::Idle | Far::Nobody => {
+                                s.push(Do::Note(JoinNote::Unheard));
+                                self.want_registry(&mut s);
+                            }
+                        }
                     }
                 }
             }
@@ -271,6 +294,18 @@ impl Join {
                         s.push(Do::Note(JoinNote::Owned));
                     }
                     Err(e) => s.push(Do::Note(JoinNote::PostFailed(e.to_string()))),
+                }
+            }
+            Event::FarHanded { reached } if self.phase == Phase::Asking && self.far == Far::Out => {
+                if reached {
+                    self.far = Far::Reached;
+                    self.unheard_due = false;
+                } else {
+                    self.far = Far::Nobody;
+                    if core::mem::take(&mut self.unheard_due) {
+                        s.push(Do::Note(JoinNote::Unheard));
+                        self.want_registry(&mut s);
+                    }
                 }
             }
             Event::Picked { by } if self.phase == Phase::Asking => {
@@ -308,6 +343,12 @@ impl Join {
         self.remint_at = Some(t + REMINT_OSC);
         self.handed.clear();
         s.push(Do::Ble(Some(t)));
+        // Every stamp goes to the fleet's devices wherever they are, not only those on this network: a sponsor on another network (a phone on mobile data beside this one) has no other way to hold it.
+        // A device that took an earlier stamp is still reached the same way; once any has, the answer to this hand only confirms it.
+        if self.far != Far::Reached {
+            self.far = Far::Out;
+        }
+        s.push(Do::HandFar { frame: frame.to_vec() });
         // A fresh stamp is announced again on this network, so a fleet device that came up since hears it: the beacon persists on the request's own edges, never on a cadence.
         if !first {
             s.push(Do::LanBeacon);
@@ -364,5 +405,7 @@ impl Join {
         self.words = false;
         self.selected_by = None;
         self.remint_at = None;
+        self.far = Far::Idle;
+        self.unheard_due = false;
     }
 }
