@@ -334,6 +334,113 @@ pub fn fanout_mint_held<T: FgtwTransport>(
     Ok((revision, key, blob))
 }
 
+/// A held-first chain write's publish: taken by the seed, or held alone when the seed is down or refuses for a reason that is not a race; either way the chain stands here and reaches the fleet over the mesh. A STALE refusal (another member extended first) is returned for the caller's retry.
+fn publish_held_first<T: FgtwTransport>(t: &T, h: &impl ChainHold, blob: &MembershipBlob, what: &str) -> Result<(), String> {
+    match publish(t, h, blob) {
+        Ok(()) => Ok(()),
+        Err(e) if e.contains("stale") => Err(e),
+        Err(e) => {
+            crate::log(&format!("FLEET: fgtw.org did not take the {} ({}); held here and carried by the mesh", what, e));
+            Ok(())
+        }
+    }
+}
+
+/// [`client::declare_device_plated`] HELD-FIRST (owner 2026-11-29: chain writes must land with the seed down): the chain this device holds (the seed's when it answers and is newer), the Declare appended, held, the seed a mirror.
+pub fn declare_device_held<T: FgtwTransport>(t: &T, h: &impl ChainHold, signer: &impl crate::pq::FleetSigner, handle_proof: &[u8; 32], plate: Option<[u8; 32]>, plate_kind: u8) -> Result<(), String> {
+    let me = signer.keypair().public.to_bytes();
+    let want = signer.bundle().map(|b| b.mask()).unwrap_or(crate::fleet::scheme::MASK_BASE);
+    for _attempt in 0..4 {
+        let mut blob = fetch(t, h, handle_proof)?.ok_or("no fleet chain to declare into")?;
+        let members = blob.fold().map_err(|e| format!("stored fleet invalid: {e:?}"))?;
+        if !members.contains(&me) {
+            return Err("this device is not a current member, so it cannot declare".into());
+        }
+        let plate_known = (plate.is_none() || blob.declared_plate(&me) == plate) && (plate_kind == crate::fleet::plate::UNSTATED || blob.declared_plate_kind(&me) == plate_kind);
+        if crate::fleet::scheme::covers(blob.declared_mask(&me), want) && plate_known {
+            return Ok(());
+        }
+        blob.declare_plated(signer, client::stamp_after(&blob), plate, plate_kind);
+        if publish_held_first(t, h, &blob, "declare").is_ok() {
+            return Ok(());
+        }
+    }
+    Err("fleet: declare kept racing a concurrent chain extension".into())
+}
+
+/// [`client::lock_device_chain`] and its reverse HELD-FIRST.
+pub fn lock_device_chain_held<T: FgtwTransport>(t: &T, h: &impl ChainHold, signer: &impl crate::pq::FleetSigner, handle_proof: &[u8; 32], device: &[u8; 32], lock: bool) -> Result<(), String> {
+    let me = signer.keypair().public.to_bytes();
+    for _attempt in 0..4 {
+        let mut blob = fetch(t, h, handle_proof)?.ok_or("no fleet chain to lock into")?;
+        let members = blob.fold().map_err(|e| format!("stored fleet invalid: {e:?}"))?;
+        if !members.contains(&me) {
+            return Err("this device is not a current member, so it cannot lock or unlock".into());
+        }
+        let locked = blob.locked_out().map_err(|e| format!("stored fleet invalid: {e:?}"))?;
+        if locked.contains(&me) {
+            return Err("this device is locked out and holds no authority over the chain".into());
+        }
+        if locked.contains(device) == lock {
+            return Ok(());
+        }
+        let at = client::stamp_after(&blob);
+        if lock {
+            blob.lock(signer, *device, at);
+        } else {
+            blob.unlock(signer, *device, at);
+        }
+        if publish_held_first(t, h, &blob, if lock { "lock" } else { "unlock" }).is_ok() {
+            return Ok(());
+        }
+    }
+    Err("fleet: lock kept racing a concurrent chain extension".into())
+}
+
+/// [`client::depart_device_consented`] HELD-FIRST: the approver's countersigned Remove on the chain this device holds.
+pub fn depart_device_consented_held<T: FgtwTransport>(t: &T, h: &impl ChainHold, approver_key: &impl crate::pq::FleetSigner, handle_proof: &[u8; 32], leaving: &[u8; 32], consent_t: i64, consent_sig: &[u8]) -> Result<(), String> {
+    let consent = crate::pq::eggs_from_bytes(consent_sig).map_err(|e| format!("departure consent: {e}"))?;
+    for _attempt in 0..4 {
+        let mut blob = fetch(t, h, handle_proof)?.ok_or("no fleet to remove from")?;
+        let members = blob.fold().map_err(|e| format!("stored fleet invalid: {e:?}"))?;
+        if !members.contains(leaving) {
+            return Ok(());
+        }
+        let at = client::stamp_after(&blob);
+        blob.remove_consented(approver_key, *leaving, at, consent_t, consent.clone());
+        if publish_held_first(t, h, &blob, "consented remove").is_ok() {
+            return Ok(());
+        }
+    }
+    Err("fleet consented remove: lost too many extension races".into())
+}
+
+/// [`client::push_checkpoint`] HELD-FIRST: `Ok(None)` this device won k; `Ok(Some(winner))` a competing checkpoint rides the chain; `Err("fleet: stale")` a membership op raced, re-arm on the next edge.
+pub fn push_checkpoint_held<T: FgtwTransport>(t: &T, h: &impl ChainHold, handle_proof: &[u8; 32], device_key: &impl crate::pq::FleetSigner, k: u64, commit: [u8; 32], fanout_epoch: u64) -> Result<Option<(u64, [u8; 32], u64)>, String> {
+    let me = device_key.keypair().public.to_bytes();
+    let mut blob = fetch(t, h, handle_proof)?.ok_or("no fleet chain to checkpoint")?;
+    let members = blob.fold().map_err(|e| format!("stored fleet invalid: {e:?}"))?;
+    if !members.contains(&me) {
+        return Err("this device is not a current member".into());
+    }
+    let latest = blob.latest_checkpoint();
+    if latest.map(|(lk, _, _)| lk).unwrap_or(0) + 1 != k {
+        return Ok(latest);
+    }
+    blob.checkpoint(device_key, client::stamp_after(&blob), k, commit, fanout_epoch);
+    match publish_held_first(t, h, &blob, "checkpoint") {
+        Ok(()) => Ok(None),
+        Err(_) => {
+            let now = fetch(t, h, handle_proof)?.ok_or("fleet chain vanished during checkpoint race")?;
+            now.fold().map_err(|e| format!("raced fleet invalid: {e:?}"))?;
+            match now.latest_checkpoint() {
+                Some((wk, wc, wf)) if wk >= k => Ok(Some((wk, wc, wf))),
+                _ => Err("fleet: stale".into()),
+            }
+        }
+    }
+}
+
 /// Open a fan-out blob handed over (a `fanout_resp`) with this device's ira keypair and the identity seed: `Ok(Some((revision, key)))` when it holds a wrap for us and its header's epoch bundle is the one the key derives (a header we cannot reproduce is refused), `Ok(None)` when no wrap is ours, `Err` when the blob does not parse. A blob that opens is held.
 pub fn fanout_open_blob(fh: &impl FanoutHold, handle_proof: &[u8; 32], blob: &[u8], device_key: &Keypair, identity_seed: &[u8; 32]) -> Result<Option<(u64, [u8; 32])>, String> {
     let f = crate::fanout::fanout_from_bytes_full(blob)?;
