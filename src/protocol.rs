@@ -353,6 +353,22 @@ pub fn parse_fstate_push(bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), 
     Ok((field_handle_proof(&section, "hp").ok_or("fstate_push missing hp")?, field_ge(&section, "bl").ok_or("fstate_push missing bl")?, sender))
 }
 
+// ── The alias's device list and the identity space among one person's own devices (owner 2026-11-29: fgtw.org's slots are the mirror) ──
+
+/// The `alias_list` frame: the alias's device list as its slot document (the binding, the signed list, the sign-outs backing what it leaves out), handed device to device among one person's devices. The document proves itself: the list under the alias the binding names, the binding under a member of the chain (alias_devices::check_signed), so a device the list names but the reader never met may hand it over.
+pub fn alias_list(handle_proof: &[u8; 32], doc: &[u8], signer: &(impl FleetSigner + ?Sized), time: i64) -> Result<Vec<u8>, String> {
+    let mut section = VsfSection::new("alias_list");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    section.add_field("bl", VsfType::ge(doc.to_vec()));
+    signed_frame(section, signer, time)
+}
+
+/// Read an `alias_list`: (handle proof, the slot document, the sending device).
+pub fn parse_alias_list(bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    let (section, sender) = open_named(bytes, "alias_list")?;
+    Ok((field_handle_proof(&section, "hp").ok_or("alias_list missing hp")?, field_ge(&section, "bl").ok_or("alias_list missing bl")?, sender))
+}
+
 // ── A friend's avatar among one person's own devices ──
 
 /// The `avatar_want` frame: "send me your copy of friend `who`'s avatar", to a sibling device of the same person (2026-11-17: avatars lost one restart at a time on every device; any one of the person's devices still holding a friend's picture refills the rest). Only ever among one person's own devices: a friend's picture is never handed to anyone that friend did not share it with.
