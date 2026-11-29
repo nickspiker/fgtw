@@ -298,6 +298,42 @@ pub fn fanout_grow_held<T: FgtwTransport>(
     Ok((revision, blob))
 }
 
+/// MINT the fleet key HELD-FIRST (genesis and the shrink): a fresh key sealed to `members` at the next revision (the seed's + 1 when it answers, else the held one + 1), held, mirrored to the seed as a best effort, and returned with its blob for the mesh (owner 2026-11-29: the key must move with the seed down).
+/// A seed that refuses the revision as STALE holds a newer fan-out someone else minted: nothing is held, and the caller adopts that one (recover). Any other refusal, or no seed, is a mirror that is down: the mint stands, held, and reaches the fleet over the mesh.
+pub fn fanout_mint_held<T: FgtwTransport>(
+    t: &T,
+    fh: &impl FanoutHold,
+    handle_proof: &[u8; 32],
+    signer: &impl crate::pq::FleetSigner,
+    members: &[[u8; 32]],
+    identity_seed: &[u8; 32],
+) -> Result<(u64, [u8; 32], Vec<u8>), String> {
+    // The seed's revision from the RAW blob, so a pre-v2 body still counts (client::mint_fleet_key's rule).
+    let seed = match client::fetch_fanout_blob(t, handle_proof) {
+        Ok(Some(b)) => crate::fanout::fanout_blob_epoch(&b).unwrap_or(0),
+        Ok(None) => 0,
+        Err(e) => {
+            crate::log(&format!("FANOUT: seed unreachable for the mint ({}) — minting from the held revision", e));
+            0
+        }
+    };
+    // WHY the max: the next revision must pass both the seed's monotonic guard and every holder's, so it steps past the higher of the two.
+    let revision = seed.max(fh.held_revision(handle_proof)) + 1;
+    let key = crate::fanout::new_fleet_key();
+    let wraps = crate::fanout::fanout_seal(handle_proof, &key, members, identity_seed)?;
+    let kfp = crate::fanout::fleet_key_fingerprint(&key);
+    let me = signer.keypair().public.to_bytes();
+    let epoch_pub = crate::pq::epoch_bundle(&key).public();
+    let blob = crate::fanout::fanout_to_bytes(revision, &kfp, &me, &epoch_pub, &wraps);
+    match client::post_fanout(t, handle_proof, signer, revision, &key, &wraps) {
+        Ok(()) => crate::log(&format!("FANOUT: minted revision {} ({} ira(s) wrapped) — held and mirrored to the seed", revision, members.len())),
+        Err(e) if e.contains("stale") => return Err(format!("fanout: mint lost the race, the seed holds a newer revision ({e})")),
+        Err(e) => crate::log(&format!("FANOUT: minted revision {} ({} ira(s) wrapped) — held; the seed mirror failed ({}), the fan-out reaches the fleet over the mesh", revision, members.len(), e)),
+    }
+    fh.hold_fanout(handle_proof, revision, &blob);
+    Ok((revision, key, blob))
+}
+
 /// Open a fan-out blob handed over (a `fanout_resp`) with this device's ira keypair and the identity seed: `Ok(Some((revision, key)))` when it holds a wrap for us and its header's epoch bundle is the one the key derives (a header we cannot reproduce is refused), `Ok(None)` when no wrap is ours, `Err` when the blob does not parse. A blob that opens is held.
 pub fn fanout_open_blob(fh: &impl FanoutHold, handle_proof: &[u8; 32], blob: &[u8], device_key: &Keypair, identity_seed: &[u8; 32]) -> Result<Option<(u64, [u8; 32])>, String> {
     let f = crate::fanout::fanout_from_bytes_full(blob)?;
