@@ -1,7 +1,7 @@
 //! The person key (ferros docs/FACETS.md "The alias", D0, decided 2026-11-12 on the owner's delegation): 32 random bytes that stand for the person, the root every kist's alias is derived from ([`crate::alias`]).
 //!
 //! - **Minted** once for an identity, at its genesis or by the first of its devices that runs this, from several independent entropy sources ([`mint`]: the single egg rule, no one source decides it). Never derived from the handle: nobody who knows the handle computes it.
-//! - **Kept** by the fleet, as a fact of the person's space ([`crate::space`]) of its own kind ([`KIND`]), the key itself sealed under the fleet key inside the fact, so the space a device keeps in its vault holds it only sealed and it opens only with the fleet key, which a device holds in RAM.
+//! - **Kept** by the fleet, as a fact of the person's space ([`crate::space`]) of its own kind (`kinds::PERSON_KEY`, "person key", hashed under the kind key of the same fleet key), the key itself sealed under the fleet key inside the fact, so the space a device keeps in its vault holds it only sealed and it opens only with the fleet key, which a device holds in RAM.
 //! - **Re-sealed, never rotated, at a shrink**: a device that holds the person key and sees its fact sealed under an earlier fleet key seals it again under the current one ([`put`] with the same mint stamp). The key itself does not change; changing it is an act of its own (it changes every alias).
 //! - **One per identity**: should two devices mint at once (neither had heard the other's), both facts travel and every device takes the one minted first ([`find`]: the earliest mint stamp, then the smaller id), so the fleet settles on one key and keeps it.
 //! - **Settled** by one decision, [`settle`], which every embedding calls at each join of the space once its first pull is done (ferros's identity service, Photon on the other platforms): open it, re-seal the held one, wait for one sealed elsewhere, or mint.
@@ -16,8 +16,11 @@ use vsf::types::EtType;
 #[cfg(feature = "fanout")]
 use vsf::VsfType;
 
-/// The space kind the person key's fact is kept under: fgtw's own, counted down from the top so it never meets an embedding's vocabulary, which counts up from 0 (ferros_space's kinds).
-pub const KIND: u8 = 255;
+/// The person key's kind in the space of the fleet whose key is `fleet_key` (the registry's "person key").
+#[cfg(feature = "fanout")]
+fn kind(fleet_key: &[u8; 32]) -> [u8; 32] {
+    crate::space::kinds::PERSON_KEY.id(&crate::space::kind_key(fleet_key))
+}
 
 /// The context the eggs are mixed under.
 pub const MINT_CONTEXT: &str = "ferros 2026-11-12 person key mint v0";
@@ -93,7 +96,9 @@ fn aad(handle_proof: &[u8; 32], kfp: &[u8; 32], id: &[u8; 32]) -> Vec<u8> {
 pub fn find(space: &Space, handle_proof: &[u8; 32], fleet_key: &[u8; 32]) -> Found {
     use chacha20poly1305::aead::{Aead, Payload};
     use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
-    let Some((id, minted, kfp, wrap)) = space.live(KIND).filter_map(fields).min_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0))) else {
+    // Read rekeyed under this fleet key: a fact written under the key before a rotation is still the person key's, and minting over it would change every alias.
+    let space = space.rekeyed(&crate::space::kind_key(fleet_key));
+    let Some((id, minted, kfp, wrap)) = space.live(&kind(fleet_key)).filter_map(fields).min_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0))) else {
         return Found::None;
     };
     let elsewhere = Found::Elsewhere { id, minted };
@@ -130,7 +135,7 @@ pub fn find(space: &Space, handle_proof: &[u8; 32], fleet_key: &[u8; 32]) -> Fou
 pub fn sealed_under(space: &Space, key: &[u8; 32], fleet_key: &[u8; 32]) -> bool {
     let want = id(key);
     let kfp = crate::fanout::fleet_key_fingerprint(fleet_key);
-    space.live(KIND).filter_map(fields).any(|(i, _, k, _)| i == want && k == kfp)
+    space.rekeyed(&crate::space::kind_key(fleet_key)).live(&kind(fleet_key)).filter_map(fields).any(|(i, _, k, _)| i == want && k == kfp)
 }
 
 /// The person key's fact written into the space, sealed under `fleet_key` (a fresh nonce from [`crate::random32`]): at its mint, or again under a new fleet key with the same `minted` stamp. `by` is this device's key, `now` the Eagle time; the write is stamped past the fact's last. True when the space changed.
@@ -149,9 +154,12 @@ pub fn put(space: &mut Space, key: &[u8; 32], minted: i64, handle_proof: &[u8; 3
     let mut wrap = nonce.to_vec();
     wrap.extend_from_slice(&ct);
     let fact_id = alloc::vec![VsfType::hb(id.to_vec())];
-    let updated = space.get(KIND, &fact_id).map_or(now, |e| now.max(e.updated + 1));
+    let kk = crate::space::kind_key(fleet_key);
+    // The space under this fleet key's kinds first, so a re-seal after a rotation writes over the fact sealed under the key before (one fact per person key) rather than beside it.
+    space.rekey(&kk);
+    let updated = space.get(&crate::space::kinds::PERSON_KEY.id(&kk), &fact_id).map_or(now, |e| now.max(e.updated + 1));
     let value = alloc::vec![VsfType::e(EtType::e6(minted)), VsfType::hb(kfp.to_vec()), VsfType::v(vsf::crypto_algorithms::WRAP_XCHACHA20POLY1305, wrap)];
-    Ok(space.put(Entry { kind: KIND, id: fact_id, value, updated, by: *by, gone: false }))
+    Ok(space.put(crate::space::kinds::PERSON_KEY.entry(&kk, fact_id, value, updated, *by, false)))
 }
 
 /// What [`settle`] found and did with the person key.
