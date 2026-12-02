@@ -6,7 +6,7 @@
 //! - **The merge** keeps, per (kind, id), the entry that is greatest by (written, device, gone, value bytes): a total order, so a merge is commutative, associative and idempotent, and every device that has seen the same entries holds the same space, whatever order they arrived in.
 //! - **The kinds** are one registry ([`kinds`]): each a description in English words and its typed shape, its id in the space the description's BLAKE3 keyed hash under the person's kind key, which every device derives one way from the fleet key (owner, 2026-12-01: no numbered kinds).
 //! - **The document** is a complete VSF file (header, creation time, provenance hash): a section `space` (`version`), then a section `entry` per entry, every field typed and named. Nothing positional, nothing in text but the embedding's own words.
-//! - **Version 1** (2026-12-01) keys kinds by their hash; a document of version 0 (kinds as one-byte codes) is refused, as any document of another version is, with no reader for it.
+//! - **Version 1** (2026-12-01) keys kinds by their hash; a document of version 0 (kinds as one-byte codes) is refused, as any document of another version is; its one reader is the dated conversion ([`v0`], feature `fanout`), which takes the person key out of it and nothing else.
 //! - **Sealed** (feature `fanout`): XChaCha20-Poly1305 under a key derived from the fleet key, a fresh 24-byte nonce, the identity's handle proof and the key's fingerprint as associated data, so a sealed space opens only under its own fleet and key. Fleet devices hand it to each other (`protocol::space_push`); fgtw.org keeps one copy (`space_put`), the backup a total loss recovers from.
 //! - **Reconcile** joins a device's own copy (the files its programs read and write, which carry no stamps) to the space with a baseline: what the device's copy held when it last agreed with the space. A local value that moved from its baseline is the person's change on this device and goes into the space, stamped newer than anything this device has seen; one that did not move takes the space's value. A value with no baseline (a fresh device, a new install) takes the space's when the space has one, unless the fact carries its own later stamp.
 
@@ -17,8 +17,13 @@ use vsf::types::EtType;
 use vsf::{VsfBuilder, VsfType};
 
 pub mod kinds;
+/// The one dated conversion from version 0, carrying the person key across (2026-12-01); removed once every fleet has converted.
+#[cfg(feature = "fanout")]
+pub mod v0;
 
 pub use kinds::{kind_id, kind_key, Kind, KindKey};
+#[cfg(feature = "fanout")]
+pub use v0::{convert_v0, person_key_of_v0, PersonKeyFact};
 
 /// The document's version (`space.version`, and the baseline's). A reader takes only its own.
 pub const VERSION: u64 = 1;

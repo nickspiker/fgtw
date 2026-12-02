@@ -65,12 +65,18 @@ pub enum Found {
 /// The fields of a person key's fact: its id, when it was minted, the fleet key's fingerprint it is sealed under, and the wrap. None for a fact that is not one.
 #[cfg(feature = "fanout")]
 fn fields(e: &Entry) -> Option<([u8; 32], i64, [u8; 32], &[u8])> {
-    let id = match e.id.as_slice() {
+    fields_of(&e.id, &e.value)
+}
+
+/// [`fields`] from a fact's id and value alone, for a reader that holds them outside an [`Entry`] (the version 0 conversion, `space::v0`).
+#[cfg(feature = "fanout")]
+pub(crate) fn fields_of<'a>(fact_id: &[VsfType], value: &'a [VsfType]) -> Option<([u8; 32], i64, [u8; 32], &'a [u8])> {
+    let id = match fact_id {
         [VsfType::hb(b)] => <[u8; 32]>::try_from(b.as_slice()).ok()?,
         _ => return None,
     };
     let (mut minted, mut kfp, mut wrap) = (None, None, None);
-    for v in &e.value {
+    for v in value {
         match v {
             VsfType::e(EtType::e6(t)) => minted = Some(*t),
             VsfType::hb(b) => kfp = <[u8; 32]>::try_from(b.as_slice()).ok(),
