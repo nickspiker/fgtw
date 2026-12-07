@@ -139,6 +139,16 @@ struct Keys {
     blob: [u8; 32],
 }
 
+/// A session's keys are gone when the session is (BRIDGE.md law 6): overwritten, not merely freed, so a dropped session leaves nothing to ask with.
+impl Drop for Keys {
+    fn drop(&mut self) {
+        for key in [&mut self.ask, &mut self.answer, &mut self.blob] {
+            // SAFETY: `key` is a live, exclusively borrowed 32-byte array; the volatile write keeps the overwrite from being optimised away as a dead store.
+            unsafe { core::ptr::write_volatile(key, [0u8; 32]) };
+        }
+    }
+}
+
 impl Keys {
     fn derive(shared: &[u8; 32], hello: &[u8; 32], welcome: &[u8; 32]) -> Self {
         let key = |context: &str| {
@@ -205,6 +215,43 @@ pub struct Opening {
 /// THE OPERATOR SPEAKS FIRST: a hello for `host`, a current member of the fleet `chain` folds.
 /// `signer` is this device; `fleet_key` is the fleet's current key, which only a device someone is attested on, and the fleet has not locked out, holds. With no fleet key there is no hello to make: that is the rule, not a missing feature.
 pub fn hello(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32]) -> Result<(Opening, Vec<u8>), Refusal> {
+    hello_with(signer, fleet_key, chain, host, None)
+}
+
+/// [`hello`] CARRYING what the host needs to check it: the chain, and the fan-out document as its rotating member signed it.
+/// For a host that holds neither and can fetch neither (a ferros device nobody is attested on keeps both sealed and serves only the session; ferros FLEET-SESSION.md). The host reads them with [`carried`], holds them to whatever it kept from its last attest (its anchor), and checks the fan-out against the chain with [`verified_fanout`] before using its bundle.
+pub fn hello_carrying(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32], fanout_doc: &[u8]) -> Result<(Opening, Vec<u8>), Refusal> {
+    hello_with(signer, fleet_key, chain, host, Some(fanout_doc))
+}
+
+/// What a hello carried for a host that holds nothing: the chain, and the fan-out document. Neither is trusted for being carried: the chain is the host's fleet's only if its genesis is the one the host kept, and the fan-out only once [`verified_fanout`] has passed.
+pub struct Carried {
+    pub chain: MembershipBlob,
+    pub fanout_doc: Vec<u8>,
+}
+
+/// The chain and fan-out a hello carries, or `None` for one that carries none (its host has its own).
+pub fn carried(hello: &[u8]) -> Result<Option<Carried>, Refusal> {
+    let s = section(hello, HELLO)?;
+    let bytes_of = |name: &str| match s.get_field(name).and_then(|f| f.values.first()) {
+        Some(VsfType::ge(b)) => Some(b.clone()),
+        _ => None,
+    };
+    match (bytes_of("chain"), bytes_of("fan")) {
+        (None, None) => Ok(None),
+        (Some(chain), Some(fanout_doc)) => Ok(Some(Carried { chain: MembershipBlob::from_vsf_bytes(&chain).map_err(|_| Refusal::Chain)?, fanout_doc })),
+        // One without the other is not a hello this crate makes.
+        _ => Err(Refusal::BadDocument),
+    }
+}
+
+/// A fan-out document checked against `chain`: its envelope signed by its own rotator, and that rotator a current member. Its `epoch_pub` is then what [`welcome`] takes, and its `revision` is the embedding's to hold to the newest it has seen.
+pub fn verified_fanout(chain: &MembershipBlob, fanout_doc: &[u8]) -> Result<crate::fanout::Fanout, Refusal> {
+    let members = chain.fold().map_err(|_| Refusal::Chain)?;
+    crate::client::verify_fanout_doc(fanout_doc, &members).map_err(|_| Refusal::BadSignature)
+}
+
+fn hello_with(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32], fanout_doc: Option<&[u8]>) -> Result<(Opening, Vec<u8>), Refusal> {
     let handle_proof = chain.genesis_handle_proof().ok_or(Refusal::Chain)?;
     let me = signer.keypair().public.to_bytes();
     let secret = x25519_dalek::StaticSecret::from(crate::random32());
@@ -212,16 +259,18 @@ pub fn hello(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &Membership
     let digest = hello_digest(&handle_proof, &me, host, &public);
     let device_eggs = signer.eggs(&digest, chain.declared_mask(&me));
     let epoch_eggs = pq::epoch_bundle(fleet_key).eggs(&digest, pq::ENVELOPE_TIER);
-    let bytes = doc(
-        HELLO,
-        vec![
-            ("hp".to_string(), VsfType::hP(handle_proof.to_vec())),
-            ("dk".to_string(), VsfType::ke(me.to_vec())),
-            ("xk".to_string(), VsfType::kx(public.to_vec())),
-            ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&device_eggs))),
-            ("ee".to_string(), VsfType::ge(pq::eggs_to_bytes(&epoch_eggs))),
-        ],
-    )?;
+    let mut fields = vec![
+        ("hp".to_string(), VsfType::hP(handle_proof.to_vec())),
+        ("dk".to_string(), VsfType::ke(me.to_vec())),
+        ("xk".to_string(), VsfType::kx(public.to_vec())),
+        ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&device_eggs))),
+        ("ee".to_string(), VsfType::ge(pq::eggs_to_bytes(&epoch_eggs))),
+    ];
+    if let Some(fan) = fanout_doc {
+        fields.push(("chain".to_string(), VsfType::ge(chain.to_vsf_bytes().map_err(|_| Refusal::Chain)?)));
+        fields.push(("fan".to_string(), VsfType::ge(fan.to_vec())));
+    }
+    let bytes = doc(HELLO, fields)?;
     Ok((Opening { secret, digest, host: *host }, bytes))
 }
 
@@ -665,6 +714,23 @@ mod tests {
         let (_, _, from_c) = welcome(&c, &chain, &epoch_pub(), &to_c).unwrap();
         assert_eq!(opening.finish(&chain, &from_c).err(), Some(Refusal::BadSignature));
         let _ = hello_doc;
+    }
+
+    #[test]
+    fn a_hello_can_carry_the_chain_and_the_fan_out_for_a_host_that_holds_neither() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let (_, plain) = hello(&a, &FLEET_KEY, &chain, &pk(&b)).unwrap();
+        assert!(carried(&plain).unwrap().is_none(), "a plain hello carries nothing");
+        let (opening, doc) = hello_carrying(&a, &FLEET_KEY, &chain, &pk(&b), b"the fan-out document").unwrap();
+        let c = carried(&doc).unwrap().expect("carried");
+        assert_eq!(c.chain.genesis_hash(), chain.genesis_hash());
+        assert_eq!(c.fanout_doc, b"the fan-out document");
+        // What is carried is checked, not trusted: bytes that are no signed fan-out of this chain are refused.
+        assert_eq!(verified_fanout(&c.chain, &c.fanout_doc).err(), Some(Refusal::BadSignature));
+        // The session itself opens as any other, on the carried chain and an epoch bundle the host has verified.
+        let (_, _, welcome_doc) = welcome(&b, &c.chain, &epoch_pub(), &doc).unwrap();
+        assert!(opening.finish(&chain, &welcome_doc).is_ok());
     }
 
     #[test]

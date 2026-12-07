@@ -15,7 +15,7 @@ USB, LAN, WAN and the relay are carriers in an order of preference, never part o
 
 Carried over from Photon's bridge, where each was learned in the field.
 
-0. **Members only.** Both ends are current, unlocked members of one fleet. A locked-out device, a proxy, a friend and a group are never on either end.
+0. **Members only.** Both ends are current members of one fleet that the chain has not locked out. A locked-out device, a proxy, a friend and a group are never on either end. ("Locked out" is the chain's word, a revoke; a host with nobody attested on it, which ferros also calls locked, is still a host.)
 1. **Passless.** Membership of the current epoch is the credential. No request ever carries a password, a PIN or a token.
 2. **The host decides what it offers.** A verb is offered because the host holds it in its table, set on that device and never synced from another. A member can use what a host offers; it can never widen it.
 3. **A request exists or it does not.** There is no grammar to parse and no partial match: a request is 256 bits that either name a row of the host's table for this session and this count, or name nothing. Every miss has one answer.
@@ -51,6 +51,8 @@ Both session secrets are dropped when the keys are derived, so a device key lear
 
 Freshness has no timestamp and no window: it is the two fresh keys.
 
+**A host that holds nothing.** A device nobody is attested on may hold neither the chain nor the fan-out and be able to fetch neither (ferros keeps both sealed while locked). The operator then sends them in the hello (`hello_carrying`): the chain, and the fan-out document as its rotating member signed it. The host reads them (`carried`), holds them to what it kept from its last attest (ferros's anchor: the chain's genesis, a head at least as far along, a fan-out revision at least as new), checks the fan-out's signature against the chain (`verified_fanout`), and only then takes its epoch bundle to `welcome`. Carried is never trusted for being carried. A host that has its own chain and fan-out ignores what a hello carries.
+
 ## 3. A verb
 
 One line of a table:
@@ -79,6 +81,8 @@ The fleet's list (`bridge::VERBS`) today:
 | `shell.reset` | nothing | nothing | off |
 | `land` | blob: a file with its name | value: the hash of what landed | off |
 
+`update` and `stow` are placeholders: ferros does each in pieces (the release offered, what the device lacks answered, the pieces, one commit) and will restate them as lines of this same list.
+
 An app adds its own list under its own domain (Photon's messenger verbs are Photon's, not the fleet's); the host's table is the lists it holds, less what its switches turn off.
 
 ## 4. A request, and its answer
@@ -96,6 +100,8 @@ The operator tries the three: an answer is one of them or it is noise.
 
 **Every miss is `nothing`:** a verb the host does not hold, a verb it holds and has switched off, a wrong count, a wrong session, an argument name with no verb to take it. From outside they are one answer.
 
+**One request in flight, and no resynchronising.** The operator asks, waits for the answer, asks again. If an answer is lost the two counts stand apart (the host used the count, the operator never saw it): the session is dropped and a new one opened, never repaired. A session is cheap; a count that could be talked back into step would be a replay door.
+
 **Blobs** are sealed with XChaCha20-Poly1305 under the blob key, the nonce made from the direction and the count, and carried by whatever the carrier has for large things (Photon Transport today).
 A blob's name is keyed, so it says nothing about its bytes to anyone outside the session, not even that two sessions sent the same command.
 
@@ -111,6 +117,8 @@ The module is pure logic: it makes and checks documents and holds a session's ke
 | Photon (desktop, Android) | the same from its vault, Photon Transport and the relay as carriers, and its own verb list beside the fleet's |
 | RustDesk | its screen verbs as a list of its own; its handshake is this one's ancestor and can become this one |
 | a command line on the same device | the same requests over a local socket only its owner can open; while the device is attested, what it asks is asked as the person |
+
+**The embedding's duty at a lock.** Requests are not signed one by one; the session's keys are the authority once it is open. So the edge that ends an operator's attest (the same edge that wipes its fleet key) must drop every bridge session it holds, as operator and as host: the keys are overwritten when the session is dropped (`Drop`), and a session kept across a lock would let a locked device keep asking. ferros's identity service owes this at its lock; Photon at its sign-out, its self-lock and its shred.
 
 ## 6. Not built yet
 
