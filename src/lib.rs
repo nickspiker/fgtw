@@ -113,6 +113,9 @@ pub mod profile;
 /// The fleet flows as machines (FLOWS.md): a device leaving, written once for every TOKEN app; each app carries out the actions with its own radios, vault and screen.
 #[cfg(feature = "flow")]
 pub mod flow;
+/// One device of a fleet working another: the verb list, the session, the 256-bit request (BRIDGE.md).
+#[cfg(feature = "bridge")]
+pub mod bridge;
 
 /// Fleet membership chain — `FleetOp` / `MembershipBlob` / `fold` / `extends` / `is_member`, plus the VSF op codec and the device-signed builders.
 /// The authority: valid signature + hash-chain link + signer-was-a-prior-member.

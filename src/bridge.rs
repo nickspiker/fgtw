@@ -1,0 +1,677 @@
+//! THE BRIDGE (BRIDGE.md): one device of a fleet working another, the operator's attest the consent for every request.
+//! The owner, 2026-12-07: "the bridge is a FGTW thing ... ferros needs to be able to control another ferros device without Photon installed"; "each request will be a 256 bit command that either exists or does not"; "No ad-hoc, I like nice organized lists that have a single source."
+//!
+//! Three things live here, all pure logic (no socket, no clock, no thread):
+//! - **The list** ([`VERBS`]): every verb the fleet's bridge knows, each a line whose identity is the hash of the line.
+//! - **The session** ([`hello`], [`welcome`], [`Opening::finish`]): two messages after which both ends hold the same keys, the operator having proved its device AND the fleet's current epoch (so someone is attested on it now and the fleet has not locked it out), the host having proved its device. Taken from the handshake RustDesk has run on since 2026-08 (rustdesk src/fgtw_auth.rs).
+//! - **The request** ([`Operator::ask`], [`Host::take`]): 256 bits that name one row of the host's table at one count of one session, or name nothing.
+//!
+//! The embedding brings the carrier, the chain and fan-out header it holds, and the host's table.
+
+use crate::fleet::MembershipBlob;
+use crate::pq::{self, FleetSigner, KeyBundle};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use vsf::file_format::VsfHeader;
+use vsf::VsfType;
+
+// ── The list ──
+
+/// What a verb takes with its request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    Nothing,
+    /// One argument, carried sealed beside the request and named in it.
+    Blob,
+}
+
+/// What a verb answers with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answers {
+    Nothing,
+    /// 256 bits of the verb's own (a hash, a count, a state).
+    Value,
+    /// A blob, carried sealed and named by the answer's value.
+    Blob,
+}
+
+/// One verb: a line of a list. Its identity ([`Verb::id`]) is the hash of the line, so a verb renamed, or given another argument or answer, is another verb.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verb {
+    /// Whose list the verb is in: [`DOMAIN`] for the fleet's own, an app's name for an app's.
+    pub domain: &'static str,
+    pub name: &'static str,
+    pub takes: Takes,
+    pub answers: Answers,
+    /// Whether a host offers it before anyone has touched its switches (BRIDGE.md law 2: the shell and the landing default off).
+    pub default_on: bool,
+}
+
+/// The fleet's own list's domain.
+pub const DOMAIN: &str = "fgtw";
+
+impl Verb {
+    const fn fleet(name: &'static str, takes: Takes, answers: Answers, default_on: bool) -> Self {
+        Self { domain: DOMAIN, name, takes, answers, default_on }
+    }
+
+    /// The verb's identity: 256 bits, the same on every device for as long as the line reads the same.
+    pub fn id(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new_derive_key("fgtw bridge verb v0");
+        h.update(self.domain.as_bytes());
+        h.update(&[0]);
+        h.update(self.name.as_bytes());
+        h.update(&[0, self.takes as u8, self.answers as u8]);
+        *h.finalize().as_bytes()
+    }
+}
+
+/// THE LIST: every verb of the fleet's bridge (BRIDGE.md section 3). A verb exists because it is a line here (or of an app's own list under its own domain); nothing is asked for by any other name.
+pub const VERBS: [Verb; 9] = [
+    // The identities the host offers this operator: what a menu is drawn from.
+    Verb::fleet("offers", Takes::Nothing, Answers::Blob, true),
+    // The device's own log.
+    Verb::fleet("log", Takes::Nothing, Answers::Blob, true),
+    Verb::fleet("restart", Takes::Nothing, Answers::Nothing, true),
+    // A release, signed by the release key and checked by the host as any update is.
+    Verb::fleet("update", Takes::Blob, Answers::Nothing, true),
+    // A kist's capsule, checked by the host's stower as any capsule is.
+    Verb::fleet("stow", Takes::Blob, Answers::Nothing, true),
+    // The shell, the one place exploration goes: off until the host's own switch says otherwise.
+    Verb::fleet("shell.run", Takes::Blob, Answers::Blob, false),
+    Verb::fleet("shell.signal", Takes::Blob, Answers::Nothing, false),
+    Verb::fleet("shell.reset", Takes::Nothing, Answers::Nothing, false),
+    // A file with its name, into the directory the host's shell stands in; the answer is the hash of what landed.
+    Verb::fleet("land", Takes::Blob, Answers::Value, false),
+];
+
+/// A verb of the fleet's list by its name (for the operator's side, which knows what it wants to ask).
+pub fn verb(name: &str) -> Option<&'static Verb> {
+    VERBS.iter().find(|v| v.name == name)
+}
+
+// ── The session ──
+
+const HELLO: &str = "bridge_hello";
+const WELCOME: &str = "bridge_welcome";
+const ASK: &str = "bridge_ask";
+const ANSWER: &str = "bridge_answer";
+
+/// Why a session did not open, or a document was not one of the bridge's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not a well-formed document of the expected kind.
+    BadDocument,
+    /// The chain handed in does not fold.
+    Chain,
+    /// The hello names a fleet this host is not a current member of. A host only ever answers its own fleet.
+    ForeignFleet,
+    /// The other end is not a current member of the fleet.
+    NotMember,
+    /// The other end is a member the chain has locked, or an operator that could not prove the current epoch (it holds no wrap under the fleet key: locked out, departed, or nobody attested on it).
+    LockedOut,
+    BadSignature,
+}
+
+/// The bytes the operator signs: the fleet, both device keys and the operator's fresh session key. A hello captured in flight is useless at another host, in another fleet, and to anyone without the session key's secret half.
+fn hello_digest(handle_proof: &[u8; 32], operator: &[u8; 32], host: &[u8; 32], operator_x: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("fgtw bridge hello v0");
+    h.update(handle_proof);
+    h.update(operator);
+    h.update(host);
+    h.update(operator_x);
+    *h.finalize().as_bytes()
+}
+
+/// The bytes the host signs: the hello it answers and its own fresh session key.
+fn welcome_digest(hello: &[u8; 32], host_x: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("fgtw bridge welcome v0");
+    h.update(hello);
+    h.update(host_x);
+    *h.finalize().as_bytes()
+}
+
+/// A session's three keys, from the two fresh keys' shared secret bound to both digests.
+#[derive(Clone)]
+struct Keys {
+    ask: [u8; 32],
+    answer: [u8; 32],
+    blob: [u8; 32],
+}
+
+impl Keys {
+    fn derive(shared: &[u8; 32], hello: &[u8; 32], welcome: &[u8; 32]) -> Self {
+        let key = |context: &str| {
+            let mut h = blake3::Hasher::new_derive_key(context);
+            h.update(shared);
+            h.update(hello);
+            h.update(welcome);
+            *h.finalize().as_bytes()
+        };
+        Self { ask: key("fgtw bridge ask key v0"), answer: key("fgtw bridge answer key v0"), blob: key("fgtw bridge blob key v0") }
+    }
+}
+
+fn doc(name: &str, fields: Vec<(String, VsfType)>) -> Result<Vec<u8>, Refusal> {
+    vsf::VsfBuilder::new().creation_time_oscillations(crate::now_oscillations()).provenance_only().add_section(name, fields).build().map_err(|_| Refusal::BadDocument)
+}
+
+fn section(bytes: &[u8], name: &str) -> Result<vsf::VsfSection, Refusal> {
+    let (header, end) = VsfHeader::decode(bytes).map_err(|_| Refusal::BadDocument)?;
+    let s = header.primary_section(bytes, end).map_err(|_| Refusal::BadDocument)?;
+    if s.name == name {
+        Ok(s)
+    } else {
+        Err(Refusal::BadDocument)
+    }
+}
+
+/// A 32-byte field, whichever of the 32-byte types the document gave it.
+fn field32(s: &vsf::VsfSection, name: &str) -> Result<[u8; 32], Refusal> {
+    s.get_field(name)
+        .and_then(|f| f.values.first())
+        .and_then(|v| match v {
+            VsfType::hP(b) | VsfType::hb(b) | VsfType::ke(b) | VsfType::kx(b) if b.len() == 32 => b.as_slice().try_into().ok(),
+            _ => None,
+        })
+        .ok_or(Refusal::BadDocument)
+}
+
+fn field_eggs(s: &vsf::VsfSection, name: &str) -> Result<Vec<crate::fleet::Egg>, Refusal> {
+    match s.get_field(name).and_then(|f| f.values.first()) {
+        Some(VsfType::ge(b)) => pq::eggs_from_bytes(b).map_err(|_| Refusal::BadDocument),
+        _ => Err(Refusal::BadDocument),
+    }
+}
+
+/// A current, unlocked member's recorded bundle, or why it is neither.
+fn member_bundle(chain: &MembershipBlob, members: &[[u8; 32]], device: &[u8; 32]) -> Result<KeyBundle, Refusal> {
+    if !members.contains(device) {
+        return Err(Refusal::NotMember);
+    }
+    if chain.locked_out().map_err(|_| Refusal::Chain)?.contains(device) {
+        return Err(Refusal::LockedOut);
+    }
+    Ok(chain.declared_bundle(device).unwrap_or_else(|| KeyBundle::ed25519_only(device)))
+}
+
+/// The operator's half of an opening session: its fresh secret and what it signed, held until the host's welcome.
+pub struct Opening {
+    secret: x25519_dalek::StaticSecret,
+    digest: [u8; 32],
+    host: [u8; 32],
+}
+
+/// THE OPERATOR SPEAKS FIRST: a hello for `host`, a current member of the fleet `chain` folds.
+/// `signer` is this device; `fleet_key` is the fleet's current key, which only a device someone is attested on, and the fleet has not locked out, holds. With no fleet key there is no hello to make: that is the rule, not a missing feature.
+pub fn hello(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32]) -> Result<(Opening, Vec<u8>), Refusal> {
+    let handle_proof = chain.genesis_handle_proof().ok_or(Refusal::Chain)?;
+    let me = signer.keypair().public.to_bytes();
+    let secret = x25519_dalek::StaticSecret::from(crate::random32());
+    let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+    let digest = hello_digest(&handle_proof, &me, host, &public);
+    let device_eggs = signer.eggs(&digest, chain.declared_mask(&me));
+    let epoch_eggs = pq::epoch_bundle(fleet_key).eggs(&digest, pq::ENVELOPE_TIER);
+    let bytes = doc(
+        HELLO,
+        vec![
+            ("hp".to_string(), VsfType::hP(handle_proof.to_vec())),
+            ("dk".to_string(), VsfType::ke(me.to_vec())),
+            ("xk".to_string(), VsfType::kx(public.to_vec())),
+            ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&device_eggs))),
+            ("ee".to_string(), VsfType::ge(pq::eggs_to_bytes(&epoch_eggs))),
+        ],
+    )?;
+    Ok((Opening { secret, digest, host: *host }, bytes))
+}
+
+/// THE HOST ANSWERS a hello, holding nothing but its device key and public data: the fleet's `chain` and the fan-out header's epoch bundle (`epoch_pub`), each fetched or cached by its embedding.
+/// Returns its side of the session, the operator's device key (proved), and the welcome to send.
+pub fn welcome(signer: &impl FleetSigner, chain: &MembershipBlob, epoch_pub: &KeyBundle, hello: &[u8]) -> Result<(Host, [u8; 32], Vec<u8>), Refusal> {
+    let s = section(hello, HELLO)?;
+    let (handle_proof, operator, operator_x) = (field32(&s, "hp")?, field32(&s, "dk")?, field32(&s, "xk")?);
+    let (device_eggs, epoch_eggs) = (field_eggs(&s, "eggs")?, field_eggs(&s, "ee")?);
+    let me = signer.keypair().public.to_bytes();
+    // The chain is this host's own fleet's, and the hello must name that fleet.
+    if chain.genesis_handle_proof() != Some(handle_proof) {
+        return Err(Refusal::ForeignFleet);
+    }
+    let (members, floor) = chain.fold_full().map_err(|_| Refusal::Chain)?;
+    if !members.contains(&me) {
+        return Err(Refusal::ForeignFleet);
+    }
+    let bundle = member_bundle(chain, &members, &operator)?;
+    let digest = hello_digest(&handle_proof, &operator, &me, &operator_x);
+    if !pq::verify_eggs(&device_eggs, &bundle, &digest, floor) {
+        return Err(Refusal::BadSignature);
+    }
+    // The device is who it says; now the epoch: only a holder of the current fleet key signs under this bundle.
+    if !pq::verify_eggs(&epoch_eggs, epoch_pub, &digest, pq::ENVELOPE_TIER) {
+        return Err(Refusal::LockedOut);
+    }
+    let secret = x25519_dalek::StaticSecret::from(crate::random32());
+    let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+    let answer = welcome_digest(&digest, &public);
+    let eggs = signer.eggs(&answer, chain.declared_mask(&me));
+    let bytes = doc(WELCOME, vec![("xk".to_string(), VsfType::kx(public.to_vec())), ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&eggs)))])?;
+    let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(operator_x)).to_bytes();
+    Ok((Host { keys: Keys::derive(&shared, &digest, &answer), expect: 0 }, operator, bytes))
+}
+
+impl Opening {
+    /// THE OPERATOR TAKES THE WELCOME: the host is a current, unlocked member of the operator's own chain and signed this session.
+    pub fn finish(self, chain: &MembershipBlob, welcome: &[u8]) -> Result<Operator, Refusal> {
+        let s = section(welcome, WELCOME)?;
+        let (host_x, eggs) = (field32(&s, "xk")?, field_eggs(&s, "eggs")?);
+        let (members, floor) = chain.fold_full().map_err(|_| Refusal::Chain)?;
+        let bundle = member_bundle(chain, &members, &self.host)?;
+        let answer = welcome_digest(&self.digest, &host_x);
+        if !pq::verify_eggs(&eggs, &bundle, &answer, floor) {
+            return Err(Refusal::BadSignature);
+        }
+        let shared = self.secret.diffie_hellman(&x25519_dalek::PublicKey::from(host_x)).to_bytes();
+        Ok(Operator { keys: Keys::derive(&shared, &self.digest, &answer), next: 0 })
+    }
+}
+
+// ── The request ──
+
+/// How a request ended, as the answer says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The verb ran.
+    Done,
+    /// The verb exists here and ran and did not succeed.
+    Failed,
+    /// No such request: a verb the host does not hold or has switched off, a wrong count, another session's bytes. One answer for every miss.
+    Nothing,
+}
+
+const VERDICTS: [Verdict; 3] = [Verdict::Done, Verdict::Failed, Verdict::Nothing];
+
+/// Which way a blob goes: part of its name and its nonce, so an argument can never be passed off as an answer.
+#[derive(Clone, Copy)]
+enum Way {
+    Argument,
+    Answer,
+}
+
+/// The 256 bits of a request: this verb, at this count, with this argument, in this session.
+fn ask_bits(key: &[u8; 32], count: u64, verb: &[u8; 32], argument: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_keyed(key);
+    h.update(&count.to_le_bytes());
+    h.update(verb);
+    h.update(argument);
+    *h.finalize().as_bytes()
+}
+
+fn answer_bits(key: &[u8; 32], count: u64, verdict: Verdict, value: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_keyed(key);
+    h.update(&count.to_le_bytes());
+    h.update(&[verdict as u8]);
+    h.update(value);
+    *h.finalize().as_bytes()
+}
+
+/// A blob's name: keyed, so it says nothing of its bytes outside the session (not even that two sessions carried the same command).
+fn blob_name(key: &[u8; 32], way: Way, count: u64, bytes: &[u8]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_keyed(key);
+    h.update(&[way as u8]);
+    h.update(&count.to_le_bytes());
+    h.update(bytes);
+    *h.finalize().as_bytes()
+}
+
+/// One blob's nonce: the way and the count, each used once per session key.
+fn blob_nonce(way: Way, count: u64) -> [u8; 24] {
+    let mut n = [0u8; 24];
+    n[0] = way as u8;
+    n[1..9].copy_from_slice(&count.to_le_bytes());
+    n
+}
+
+fn seal(key: &[u8; 32], way: Way, count: u64, bytes: &[u8]) -> Option<Vec<u8>> {
+    use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305};
+    XChaCha20Poly1305::new(key.into()).encrypt((&blob_nonce(way, count)).into(), bytes).ok()
+}
+
+/// Open a sealed blob and hold it to the name the request or answer gave it.
+fn open(key: &[u8; 32], way: Way, count: u64, name: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+    use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305};
+    let bytes = XChaCha20Poly1305::new(key.into()).decrypt((&blob_nonce(way, count)).into(), sealed).ok()?;
+    (blob_name(key, way, count, &bytes) == *name).then_some(bytes)
+}
+
+fn count_of(s: &vsf::VsfSection) -> Result<u64, Refusal> {
+    s.get_field("n").and_then(|f| f.values.first()).and_then(|v| v.as_u64()).ok_or(Refusal::BadDocument)
+}
+
+/// What the operator sends for one request: the document, and the sealed argument when the verb takes one (carried by whatever the carrier has for large things).
+pub struct Asked {
+    pub count: u64,
+    pub request: Vec<u8>,
+    pub argument: Option<Vec<u8>>,
+}
+
+/// The operator's side of an open session. One request at a time: the count moves when its answer is `Done` or `Failed`.
+pub struct Operator {
+    keys: Keys,
+    next: u64,
+}
+
+impl Operator {
+    /// Ask for `verb`. `argument` is given exactly when the verb takes one; anything else is not a request this verb has.
+    pub fn ask(&self, verb: &Verb, argument: Option<&[u8]>) -> Option<Asked> {
+        let (name, sealed) = match (verb.takes, argument) {
+            (Takes::Nothing, None) => ([0u8; 32], None),
+            (Takes::Blob, Some(bytes)) => (blob_name(&self.keys.blob, Way::Argument, self.next, bytes), Some(seal(&self.keys.blob, Way::Argument, self.next, bytes)?)),
+            _ => return None,
+        };
+        let bits = ask_bits(&self.keys.ask, self.next, &verb.id(), &name);
+        let mut fields = vec![("n".to_string(), VsfType::u(self.next as usize, false)), ("c".to_string(), VsfType::hb(bits.to_vec()))];
+        if sealed.is_some() {
+            fields.push(("a".to_string(), VsfType::hb(name.to_vec())));
+        }
+        Some(Asked { count: self.next, request: doc(ASK, fields).ok()?, argument: sealed })
+    }
+
+    /// Read the answer to the request in flight: its verdict and its value. `None` is noise (not an answer of this session at this count), and changes nothing.
+    pub fn answered(&mut self, answer: &[u8]) -> Option<(Verdict, [u8; 32])> {
+        let s = section(answer, ANSWER).ok()?;
+        if count_of(&s).ok()? != self.next {
+            return None;
+        }
+        let (bits, value) = (field32(&s, "c").ok()?, field32(&s, "v").ok()?);
+        let verdict = VERDICTS.into_iter().find(|v| answer_bits(&self.keys.answer, self.next, *v, &value) == bits)?;
+        // A request that named nothing used no count: the host is still waiting at this one.
+        if verdict != Verdict::Nothing {
+            self.next += 1;
+        }
+        Some((verdict, value))
+    }
+
+    /// Open the blob an answer's value names, for the request just answered at `count`.
+    pub fn open_answer(&self, count: u64, value: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+        open(&self.keys.blob, Way::Answer, count, value, sealed)
+    }
+}
+
+/// A request that named a row of the host's table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub count: u64,
+    /// The verb's identity, as the table holds it.
+    pub verb: [u8; 32],
+    /// The argument's name, for a verb that takes one: the host acts once it holds the blob this name fits ([`Host::open_argument`]).
+    pub argument: Option<[u8; 32]>,
+}
+
+/// The host's side of an open session.
+pub struct Host {
+    keys: Keys,
+    expect: u64,
+}
+
+impl Host {
+    /// TAKE A REQUEST against `table`, the verbs this host offers this operator now. Nothing is parsed out of the 256 bits: each row's request at the expected count is computed and compared, and one matches or none does.
+    /// A hit uses the count; `Err` carries the one answer every miss gets, and uses nothing.
+    pub fn take(&mut self, table: &[Verb], request: &[u8]) -> Result<Hit, Vec<u8>> {
+        let miss = |host: &Host, count: u64| host.answer_at(count, Verdict::Nothing, &[0u8; 32]);
+        let Ok(s) = section(request, ASK) else { return Err(miss(self, self.expect)) };
+        let Ok(count) = count_of(&s) else { return Err(miss(self, self.expect)) };
+        let (Ok(bits), argument) = (field32(&s, "c"), field32(&s, "a").ok()) else { return Err(miss(self, count)) };
+        if count != self.expect {
+            return Err(miss(self, count));
+        }
+        let name = argument.unwrap_or([0u8; 32]);
+        for verb in table {
+            // A row is asked for in its own shape only: with an argument's name exactly when it takes one.
+            if (verb.takes == Takes::Blob) != argument.is_some() {
+                continue;
+            }
+            let id = verb.id();
+            if ask_bits(&self.keys.ask, count, &id, &name) == bits {
+                self.expect += 1;
+                return Ok(Hit { count, verb: id, argument });
+            }
+        }
+        Err(miss(self, count))
+    }
+
+    /// The argument a hit names, out of its sealed bytes; `None` when they are not that blob.
+    pub fn open_argument(&self, hit: &Hit, sealed: &[u8]) -> Option<Vec<u8>> {
+        open(&self.keys.blob, Way::Argument, hit.count, hit.argument.as_ref()?, sealed)
+    }
+
+    /// Answer a hit with a verdict and the verb's own 256 bits (zero when it has none).
+    pub fn answer(&self, hit: &Hit, verdict: Verdict, value: &[u8; 32]) -> Vec<u8> {
+        self.answer_at(hit.count, verdict, value)
+    }
+
+    /// Answer a hit with a blob: the sealed bytes to carry, and the answer naming them.
+    pub fn answer_blob(&self, hit: &Hit, bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let sealed = seal(&self.keys.blob, Way::Answer, hit.count, bytes)?;
+        let name = blob_name(&self.keys.blob, Way::Answer, hit.count, bytes);
+        Some((sealed, self.answer_at(hit.count, Verdict::Done, &name)))
+    }
+
+    fn answer_at(&self, count: u64, verdict: Verdict, value: &[u8; 32]) -> Vec<u8> {
+        let bits = answer_bits(&self.keys.answer, count, verdict, value);
+        // The three fields are fixed shapes: a build failure here is a bug in this file, and the operator sees no answer.
+        doc(ANSWER, vec![("n".to_string(), VsfType::u(count as usize, false)), ("c".to_string(), VsfType::hb(bits.to_vec())), ("v".to_string(), VsfType::hb(value.to_vec()))]).unwrap_or_default()
+    }
+}
+
+/// The identities of a table, as the `offers` verb answers them: 32 bytes a verb, in the table's order.
+pub fn offers(table: &[Verb]) -> Vec<u8> {
+    table.iter().flat_map(|v| v.id()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet::{bindreq_signing_bytes, scheme};
+    use crate::keys::Keypair;
+
+    const HP: [u8; 32] = [0xab; 32];
+    const SEED: [u8; 32] = [0xcd; 32];
+    const FLEET_KEY: [u8; 32] = [0x5a; 32];
+
+    fn key(seed: u8) -> Keypair {
+        Keypair::from_seed(&[seed; 32])
+    }
+    fn pk(k: &Keypair) -> [u8; 32] {
+        k.public.to_bytes()
+    }
+    /// A fleet of `a` (the founder) and `b`, `b` joined by its own consent.
+    fn fleet(a: &Keypair, b: &Keypair) -> MembershipBlob {
+        let mut chain = MembershipBlob::genesis(a, HP, &SEED, 100);
+        let consent = b.eggs(&bindreq_signing_bytes(&HP, &pk(b), 190), scheme::MASK_BASE);
+        chain.add(a, pk(b), 200, 190, consent);
+        chain
+    }
+    fn epoch_pub() -> KeyBundle {
+        pq::epoch_bundle(&FLEET_KEY).public()
+    }
+    /// An open session between operator `a` and host `b`.
+    fn open_session() -> (Operator, Host) {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let (opening, hello_doc) = hello(&a, &FLEET_KEY, &chain, &pk(&b)).unwrap();
+        let (host, operator, welcome_doc) = welcome(&b, &chain, &epoch_pub(), &hello_doc).unwrap();
+        assert_eq!(operator, pk(&a), "the host learns which device asked");
+        (opening.finish(&chain, &welcome_doc).unwrap(), host)
+    }
+    fn on() -> Vec<Verb> {
+        VERBS.iter().copied().filter(|v| v.default_on).collect()
+    }
+
+    #[test]
+    fn every_verb_has_its_own_identity_and_the_identity_is_the_whole_line() {
+        for (i, a) in VERBS.iter().enumerate() {
+            for b in &VERBS[i + 1..] {
+                assert_ne!(a.id(), b.id(), "{} and {}", a.name, b.name);
+            }
+        }
+        let log = *verb("log").unwrap();
+        assert_ne!(log.id(), Verb { name: "logs", ..log }.id(), "a renamed verb is another verb");
+        assert_ne!(log.id(), Verb { takes: Takes::Blob, ..log }.id(), "a verb given an argument is another verb");
+        assert_ne!(log.id(), Verb { answers: Answers::Value, ..log }.id(), "a verb given another answer is another verb");
+        assert_ne!(log.id(), Verb { domain: "photon", ..log }.id(), "the same name in an app's list is the app's verb");
+        assert_eq!(log.id(), Verb { default_on: false, ..log }.id(), "a host's switch is not part of what the verb is");
+    }
+
+    #[test]
+    fn a_request_for_an_offered_verb_is_found_and_answered() {
+        let (mut operator, mut host) = open_session();
+        let asked = operator.ask(verb("restart").unwrap(), None).unwrap();
+        let hit = host.take(&on(), &asked.request).expect("restart is offered");
+        assert_eq!((hit.count, hit.verb, hit.argument), (0, verb("restart").unwrap().id(), None));
+        let (verdict, value) = operator.answered(&host.answer(&hit, Verdict::Done, &[0u8; 32])).unwrap();
+        assert_eq!((verdict, value), (Verdict::Done, [0u8; 32]));
+        // The next request is at the next count, and is found there.
+        let asked = operator.ask(verb("log").unwrap(), None).unwrap();
+        assert_eq!(asked.count, 1);
+        assert_eq!(host.take(&on(), &asked.request).unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_verb_the_host_does_not_offer_does_not_exist() {
+        let (mut operator, mut host) = open_session();
+        // The shell is in the list and off by default: asked for, it is the same nothing as a verb that was never written.
+        let asked = operator.ask(verb("shell.reset").unwrap(), None).unwrap();
+        let miss = host.take(&on(), &asked.request).expect_err("the shell is not offered");
+        let unwritten = Verb { domain: DOMAIN, name: "format disk", takes: Takes::Nothing, answers: Answers::Nothing, default_on: true };
+        let miss_unwritten = host.take(&on(), &operator.ask(&unwritten, None).unwrap().request).expect_err("no such verb");
+        // The two documents differ only in their stamps: what they say (the 256 bits and the value) is one answer.
+        let said = |d: &[u8]| {
+            let s = section(d, ANSWER).unwrap();
+            (field32(&s, "c").unwrap(), field32(&s, "v").unwrap())
+        };
+        assert_eq!(said(&miss), said(&miss_unwritten), "every miss is one answer");
+        assert_eq!(operator.answered(&miss), Some((Verdict::Nothing, [0u8; 32])));
+        // Nothing used a count: the next request is still at zero, and the host still expects zero.
+        let asked = operator.ask(verb("restart").unwrap(), None).unwrap();
+        assert_eq!(asked.count, 0);
+        assert!(host.take(&on(), &asked.request).is_ok());
+    }
+
+    #[test]
+    fn a_request_is_good_once_at_one_count_in_one_session() {
+        let (operator, mut host) = open_session();
+        let asked = operator.ask(verb("restart").unwrap(), None).unwrap();
+        assert!(host.take(&on(), &asked.request).is_ok());
+        assert!(host.take(&on(), &asked.request).is_err(), "sent again, it names nothing");
+        // Another session between the same two devices has other keys: the same bytes name nothing there.
+        let (_, mut other_host) = open_session();
+        assert!(other_host.take(&on(), &asked.request).is_err());
+    }
+
+    #[test]
+    fn an_argument_travels_sealed_and_is_held_to_its_name() {
+        let (mut operator, mut host) = open_session();
+        let table: Vec<Verb> = VERBS.to_vec();
+        let asked = operator.ask(verb("shell.run").unwrap(), Some(b"uname -a")).unwrap();
+        let sealed = asked.argument.clone().expect("the verb takes an argument");
+        assert!(!sealed.windows(5).any(|w| w == b"uname"), "the argument is not on the wire in the clear");
+        let hit = host.take(&table, &asked.request).unwrap();
+        assert_eq!(host.open_argument(&hit, &sealed).as_deref(), Some(&b"uname -a"[..]));
+        let mut bent = sealed.clone();
+        bent[0] ^= 1;
+        assert!(host.open_argument(&hit, &bent).is_none(), "a changed blob is not the argument");
+        // The answer comes back the same way.
+        let (out, answer) = host.answer_blob(&hit, b"Linux").unwrap();
+        let (verdict, value) = operator.answered(&answer).unwrap();
+        assert_eq!(verdict, Verdict::Done);
+        assert_eq!(operator.open_answer(hit.count, &value, &out).as_deref(), Some(&b"Linux"[..]));
+        // An argument cannot be handed back as an answer: the way is part of the name and the nonce.
+        assert!(operator.open_answer(hit.count, &hit.argument.unwrap(), &sealed).is_none());
+    }
+
+    #[test]
+    fn a_verb_is_asked_for_in_its_own_shape_only() {
+        let (operator, mut host) = open_session();
+        assert!(operator.ask(verb("restart").unwrap(), Some(b"now")).is_none(), "restart takes nothing");
+        assert!(operator.ask(verb("update").unwrap(), None).is_none(), "an update takes a release");
+        // A request for a verb that takes nothing, with an argument's name bolted on, names nothing.
+        let asked = operator.ask(verb("restart").unwrap(), None).unwrap();
+        let s = section(&asked.request, ASK).unwrap();
+        let bits = field32(&s, "c").unwrap();
+        let forged = doc(ASK, vec![("n".to_string(), VsfType::u(0, false)), ("c".to_string(), VsfType::hb(bits.to_vec())), ("a".to_string(), VsfType::hb(vec![7u8; 32]))]).unwrap();
+        assert!(host.take(&VERBS, &forged).is_err());
+    }
+
+    #[test]
+    fn noise_is_neither_a_request_nor_an_answer() {
+        let (mut operator, mut host) = open_session();
+        assert!(host.take(&on(), b"restart").is_err());
+        assert!(host.take(&on(), &[]).is_err());
+        assert!(operator.answered(b"done").is_none());
+        // An answer of another session is noise in this one, and moves no count.
+        let (mut other_operator, mut other_host) = open_session();
+        let hit = other_host.take(&on(), &other_operator.ask(verb("restart").unwrap(), None).unwrap().request).unwrap();
+        let foreign = other_host.answer(&hit, Verdict::Done, &[0u8; 32]);
+        assert!(operator.answered(&foreign).is_none());
+        assert!(other_operator.answered(&foreign).is_some());
+        assert_eq!(operator.ask(verb("log").unwrap(), None).unwrap().count, 0);
+    }
+
+    #[test]
+    fn an_operator_without_the_current_fleet_key_opens_nothing() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        // A member whose fleet key is an old epoch's (locked out, or nobody attested on it since the rotation).
+        let (_, stale) = hello(&a, &[0x11; 32], &chain, &pk(&b)).unwrap();
+        assert_eq!(welcome(&b, &chain, &epoch_pub(), &stale).err(), Some(Refusal::LockedOut));
+    }
+
+    #[test]
+    fn only_members_of_this_fleet_are_on_either_end() {
+        let (a, b, stranger) = (key(1), key(2), key(9));
+        let chain = fleet(&a, &b);
+        // A stranger holding the fleet key (it leaked) is still not a member.
+        let (_, doc) = hello(&stranger, &FLEET_KEY, &chain, &pk(&b)).unwrap();
+        assert_eq!(welcome(&b, &chain, &epoch_pub(), &doc).err(), Some(Refusal::NotMember));
+        // A host that is not in the chain it is handed answers nobody.
+        let (_, doc) = hello(&a, &FLEET_KEY, &chain, &pk(&stranger)).unwrap();
+        assert_eq!(welcome(&stranger, &chain, &epoch_pub(), &doc).err(), Some(Refusal::ForeignFleet));
+        // A member the chain has locked is refused whatever key it still holds.
+        let mut locked = chain.clone();
+        locked.lock(&b, pk(&a), 300);
+        let (_, doc) = hello(&a, &FLEET_KEY, &locked, &pk(&b)).unwrap();
+        assert_eq!(welcome(&b, &locked, &epoch_pub(), &doc).err(), Some(Refusal::LockedOut));
+    }
+
+    #[test]
+    fn a_hello_is_good_at_the_host_it_names_only() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let mut chain = fleet(&a, &b);
+        let consent = c.eggs(&bindreq_signing_bytes(&HP, &pk(&c), 290), scheme::MASK_BASE);
+        chain.add(&a, pk(&c), 300, 290, consent);
+        // Made for b, carried to c: c is a member too, and the signature still does not fit.
+        let (_, doc) = hello(&a, &FLEET_KEY, &chain, &pk(&b)).unwrap();
+        assert_eq!(welcome(&c, &chain, &epoch_pub(), &doc).err(), Some(Refusal::BadSignature));
+    }
+
+    #[test]
+    fn a_welcome_from_anyone_but_the_named_host_is_refused() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let mut chain = fleet(&a, &b);
+        let consent = c.eggs(&bindreq_signing_bytes(&HP, &pk(&c), 290), scheme::MASK_BASE);
+        chain.add(&a, pk(&c), 300, 290, consent);
+        let (opening, hello_doc) = hello(&a, &FLEET_KEY, &chain, &pk(&b)).unwrap();
+        // c sits in the path and answers a hello it re-addressed to itself.
+        let (_, to_c) = hello(&a, &FLEET_KEY, &chain, &pk(&c)).unwrap();
+        let (_, _, from_c) = welcome(&c, &chain, &epoch_pub(), &to_c).unwrap();
+        assert_eq!(opening.finish(&chain, &from_c).err(), Some(Refusal::BadSignature));
+        let _ = hello_doc;
+    }
+
+    #[test]
+    fn the_offers_answer_is_the_table() {
+        let table = on();
+        let bytes = offers(&table);
+        assert_eq!(bytes.len(), table.len() * 32);
+        assert_eq!(&bytes[..32], &table[0].id());
+    }
+}

@@ -1,0 +1,121 @@
+# The bridge
+
+Status (2026-12-07): the session, the verb list and the request codec are built in `src/bridge.rs` and tested in memory; no carrier and no host is wired to them yet.
+The owner, 2026-12-07: "the bridge is a FGTW thing, currently it's a Photon thing. ferros needs to be able to control another ferros device without Photon installed"; "each request will be a 256 bit command that either exists or does not"; "No ad-hoc, I like nice organized lists that have a single source."
+Its neighbours: ferros docs/FLEET-SESSION.md (the same session with a locked far device, proposed), photon docs/bridge.md (the bridge as Photon ships it today, riding a sibling's conversation), and rustdesk src/fgtw_auth.rs (the handshake this one is taken from, in the field since 2026-08).
+
+## 0. The rule
+
+A bridge is between two devices of one fleet: the **operator** (the device in hand) and the **host** (the device being worked).
+The operator's attest is the consent for every request; nothing is pressed on the host.
+An operator nobody is attested on can ask for nothing, because it cannot make the proof.
+USB, LAN, WAN and the relay are carriers in an order of preference, never part of the protocol.
+
+## 1. The laws
+
+Carried over from Photon's bridge, where each was learned in the field.
+
+0. **Members only.** Both ends are current, unlocked members of one fleet. A locked-out device, a proxy, a friend and a group are never on either end.
+1. **Passless.** Membership of the current epoch is the credential. No request ever carries a password, a PIN or a token.
+2. **The host decides what it offers.** A verb is offered because the host holds it in its table, set on that device and never synced from another. A member can use what a host offers; it can never widen it.
+3. **A request exists or it does not.** There is no grammar to parse and no partial match: a request is 256 bits that either name a row of the host's table for this session and this count, or name nothing. Every miss has one answer.
+4. **One list.** Every verb is a line of one table in this crate (`bridge::VERBS`), or of one table an app registers under its own domain. Nothing ad hoc: what is not in a list does not exist, and exploration goes thru the shell verb, which a host offers only by its own switch.
+5. **Typed, never text.** A verb's identity is the hash of its definition (domain, name, what it takes, what it answers). Renaming a verb or changing its argument makes another verb; no stored or replayed request can come to mean something new.
+6. **Ephemeral.** A session's keys live as long as the session. Nothing a bridge carries is kept unless a verb's own job is to land it (a file, a kist).
+7. **No identity verbs.** No verb adds, removes, locks, releases or signs as the identity. Those have their own ceremonies.
+8. **Edges, not timers.** A session ends when either end drops it or the operator's attest ends (it can no longer sign). Nothing expires on a clock.
+
+## 2. The session
+
+Two messages, each a complete VSF document.
+
+**Hello (operator → host).** The fleet (`handle_proof`), the operator's device key, a fresh X25519 public key made for this session, and two egg lists over one digest:
+- the **device eggs**, by the operator's device bundle: which device this is;
+- the **epoch eggs**, by the fleet's epoch bundle (`pq::epoch_bundle(fleet_key)`): that it holds the current fleet key, so someone is attested on it now and the fleet has not locked it out.
+
+The digest is `BLAKE3(domain ‖ handle_proof ‖ operator device key ‖ host device key ‖ operator session key)`.
+It names the host, so a captured hello is useless at another host; it names the fleet, so it is useless in another fleet; it names a key whose secret half only the operator holds, so a relayed or replayed hello opens nothing.
+
+**Welcome (host → operator).** A fresh X25519 public key of the host's, and the host's device eggs over `BLAKE3(domain ‖ hello digest ‖ host session key)`.
+
+**The host's checks, in order** (it needs no session of its own, only public data: the fleet's chain and the fan-out header's epoch bundle, which its embedding fetches or caches):
+1. the chain folds, and the host itself is a current member (else the hello names a foreign fleet);
+2. the operator is a current member and the chain has not locked it;
+3. the device eggs verify against the bundle the chain records for the operator, at the fleet's scheme floor;
+4. the epoch eggs verify against the fan-out header's epoch bundle.
+
+**The operator's checks:** the host is a current, unlocked member of its own chain, and the host's eggs verify against the bundle the chain records for it.
+
+**The keys.** Both ends compute the X25519 shared secret of the two session keys and derive, each under its own domain and bound to both digests: a **request key**, an **answer key**, and a **blob key**.
+Both session secrets are dropped when the keys are derived, so a device key learned later opens no past session.
+
+Freshness has no timestamp and no window: it is the two fresh keys.
+
+## 3. A verb
+
+One line of a table:
+
+| Part | Meaning |
+|---|---|
+| domain | whose list the verb is in: `fgtw` for the fleet's own, an app's name for an app's |
+| name | the verb's name, ASCII, for people and logs |
+| takes | nothing, or one argument (a blob) |
+| answers | nothing, a 256-bit value, or a blob |
+| default | whether a host offers it before anyone has touched its switches |
+
+Its **identity** is `BLAKE3-derive("fgtw bridge verb v0", domain ‖ 0 ‖ name ‖ 0 ‖ takes ‖ answers)`: 256 bits, the same on every device, fixed for as long as the line reads the same.
+
+The fleet's list (`bridge::VERBS`) today:
+
+| Name | Takes | Answers | Default |
+|---|---|---|---|
+| `offers` | nothing | blob: the identities the host offers this operator | on |
+| `log` | nothing | blob: the device's log | on |
+| `restart` | nothing | nothing | on |
+| `update` | blob: a release | nothing | on |
+| `stow` | blob: a kist's capsule | nothing | on |
+| `shell.run` | blob: a command line | blob: its output | off |
+| `shell.signal` | blob: a signal | nothing | off |
+| `shell.reset` | nothing | nothing | off |
+| `land` | blob: a file with its name | value: the hash of what landed | off |
+
+An app adds its own list under its own domain (Photon's messenger verbs are Photon's, not the fleet's); the host's table is the lists it holds, less what its switches turn off.
+
+## 4. A request, and its answer
+
+**The request is 256 bits:** `BLAKE3-keyed(request key, count ‖ verb identity ‖ argument name)`.
+- `count` starts at zero and goes up by one per request. The host answers only the count it expects, so a request cannot be replayed, reordered or sent twice.
+- `argument name` is zero for a verb that takes nothing; else it is `BLAKE3-keyed(blob key, count ‖ the argument's bytes)`, sent beside the request, and the argument itself travels sealed (below). The host acts once it holds the blob that name fits.
+
+The host does not parse the request. For each verb in its table it computes what that verb's request would be at this count with this argument name, and compares. One of them matches, or none does.
+
+**The answer is 256 bits and a value:** `BLAKE3-keyed(answer key, count ‖ verdict ‖ value)` and the 256-bit `value` beside it.
+The verdicts are `done`, `failed` (the verb exists and ran and did not succeed) and `nothing` (no such request).
+The operator tries the three: an answer is one of them or it is noise.
+`value` is the verb's own 256 bits, or the name of an answer blob, or zero.
+
+**Every miss is `nothing`:** a verb the host does not hold, a verb it holds and has switched off, a wrong count, a wrong session, an argument name with no verb to take it. From outside they are one answer.
+
+**Blobs** are sealed with XChaCha20-Poly1305 under the blob key, the nonce made from the direction and the count, and carried by whatever the carrier has for large things (Photon Transport today).
+A blob's name is keyed, so it says nothing about its bytes to anyone outside the session, not even that two sessions sent the same command.
+
+**On the wire** a request is one complete VSF document holding the 256 bits and, for a verb that takes one, the argument's name; an answer is one holding its 256 bits and the value. The carrier is told nothing else.
+
+## 5. What the embedding does
+
+The module is pure logic: it makes and checks documents and holds a session's keys and count. It opens no socket and reads no clock.
+
+| The embedding | Brings |
+|---|---|
+| ferros's identity service | the device key, the chain and fan-out header it holds, its table and switches, the carriers `ip` gives it |
+| Photon (desktop, Android) | the same from its vault, Photon Transport and the relay as carriers, and its own verb list beside the fleet's |
+| RustDesk | its screen verbs as a list of its own; its handshake is this one's ancestor and can become this one |
+| a command line on the same device | the same requests over a local socket only its owner can open; while the device is attested, what it asks is asked as the person |
+
+## 6. Not built yet
+
+0. A carrier binding: requests, answers and blobs over Photon Transport, the paths tried in order.
+1. A host: the table's switches kept device-local, each verb's doing (the shell, the log, a landing).
+2. Streams: a verb whose answer keeps coming (a shell's output while it runs, a screen). The request opens it and names the stream; the stream is the carrier's.
+3. Photon's bridge moved onto this from its conversation rows (a dated pin for the old rows, or a flag day).
+4. The locked far device (ferros FLEET-SESSION.md's anchor and locked mode).

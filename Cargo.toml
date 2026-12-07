@@ -37,6 +37,8 @@ client = ["std", "protocol", "fips205/default-rng", "vsf/text-encode"]
 profile = ["protocol", "vsf/x-compact"]
 # `flow` is the fleet flows as UI-free machines (FLOWS.md): events in, actions out, no I/O, no clock, no timers; no_std + alloc, on top of `protocol`.
 flow = ["protocol"]
+# `bridge` is one device of a fleet working another (BRIDGE.md): the verb list, the two-message session and the 256-bit request, pure logic over `protocol`'s signing and the fan-out's key agreement and seal.
+bridge = ["protocol"]
 # `text` is the fleet and identity words in all sixteen languages and the one language list (src/text.rs), shared by Photon and ferros. No deps of its own.
 text = []
 # `security` is the Security page as one model for every app (src/security.rs): the actions, the rows, their confirmations and the page's state, in `text`'s words; with `protocol`, the chain work of a revoke and a reinstatement too.
