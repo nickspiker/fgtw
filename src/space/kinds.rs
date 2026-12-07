@@ -234,8 +234,17 @@ pub const IMAGE_VIEWER_FRAME_INFO: Kind = Kind {
     reads: "bool, on while unset",
 };
 
+/// An NFC tag the person keeps to attest with (ferros, docs/AUTH.md "A tag is the person's"; owner, 2026-12-06: "my glasses should likely unlock my phone unless I re-register").
+/// The tag is the person's, not a device's: each device of theirs makes its own wrap for it, and none of that wrap is here. Forgotten, a tombstone, so every device lets its wrap go.
+pub const KEPT_NFC_TAG: Kind = Kind {
+    what: "kept NFC tag",
+    id_parts: &[p("the tag's UID, 4, 7 or 10 bytes", "vb")],
+    value_parts: &[p("when it was kept", "e")],
+    reads: "(Vec<u8>, i64): the UID, when it was kept",
+};
+
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {
