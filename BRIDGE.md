@@ -65,7 +65,7 @@ One line of a table:
 | answers | nothing, a 256-bit value, or a blob |
 | default | whether a host offers it before anyone has touched its switches |
 
-Its **identity** is `BLAKE3-derive("fgtw bridge verb v0", domain ‖ 0 ‖ name ‖ 0 ‖ takes ‖ answers)`: 256 bits, the same on every device, fixed for as long as the line reads the same.
+Its **identity** is `BLAKE3-derive("fgtw bridge verb v0", x(domain) ‖ x(name) ‖ takes ‖ answers)`, each word as its VSF text value (`x`, which carries its own length): 256 bits, the same on every device, fixed for as long as the line reads the same.
 
 The fleet's list (`bridge::VERBS`) today:
 

@@ -58,10 +58,10 @@ impl Verb {
     /// The verb's identity: 256 bits, the same on every device for as long as the line reads the same.
     pub fn id(&self) -> [u8; 32] {
         let mut h = blake3::Hasher::new_derive_key("fgtw bridge verb v0");
-        h.update(self.domain.as_bytes());
-        h.update(&[0]);
-        h.update(self.name.as_bytes());
-        h.update(&[0, self.takes as u8, self.answers as u8]);
+        // Each word goes in as its VSF text value, which carries its own length, so no separator is needed and no two lines can hash alike.
+        h.update(&VsfType::x(String::from(self.domain)).flatten());
+        h.update(&VsfType::x(String::from(self.name)).flatten());
+        h.update(&[self.takes as u8, self.answers as u8]);
         *h.finalize().as_bytes()
     }
 }
