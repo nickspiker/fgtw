@@ -137,5 +137,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "ripristino di {n} non riuscito"),
         Msg::SecShredding => o.write_str("distruzione in corso"),
         Msg::SecShredFailed => o.write_str("la distruzione non è partita"),
+        Msg::SecRemote { on } => o.write_str(if on { "controllo remoto: attivo" } else { "controllo remoto: disattivato" }),
+        Msg::SecRemoteHint => o.write_str("Permette agli altri tuoi dispositivi di controllare questo: eseguirvi comandi e usarlo tramite il ponte. Disattivato finché non lo attivi qui con il tuo handle, solo su questo dispositivo, mai sincronizzato: un telefono perso o che esegue codice altrui non deve essere una porta d'ingresso a tutti i tuoi computer."),
+        Msg::SecRemoteEnableAsk => o.write_str("Scrivi il tuo handle per ATTIVARE il controllo remoto. Dopo, gli altri tuoi dispositivi potranno controllare questo."),
+        Msg::SecRemoteDisableAsk => o.write_str("Scrivi il tuo handle per disattivare il controllo remoto:"),
+        Msg::SecEnable => o.write_str("attiva"),
+        Msg::SecDisable => o.write_str("disattiva"),
+        Msg::SecRemoteOn => o.write_str("Il controllo remoto è attivo"),
+        Msg::SecRemoteOff => o.write_str("Il controllo remoto è disattivato"),
     }
 }

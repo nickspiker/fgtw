@@ -137,5 +137,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "hindi naibalik ang {n}"),
         Msg::SecShredding => o.write_str("ginugutay"),
         Msg::SecShredFailed => o.write_str("hindi nagsimula ang paggutay"),
+        Msg::SecRemote { on } => o.write_str(if on { "remote control: naka-on" } else { "remote control: naka-off" }),
+        Msg::SecRemoteHint => o.write_str("Pinapayagan ang iba mong device na kontrolin ang device na ito: magpatakbo ng mga utos dito at gamitin ito sa pamamagitan ng tulay. Naka-off hangga't hindi mo ito ino-on dito gamit ang handle mo, sa device na ito lamang, hindi kailanman sini-sync: ang nawalang telepono o isang nagpapatakbo ng code ng iba ay hindi dapat maging daan papasok sa bawat computer mo."),
+        Msg::SecRemoteEnableAsk => o.write_str("I-type ang handle mo para I-ON ang remote control. Pagkatapos nito, makokontrol na ng iba mong device ang device na ito."),
+        Msg::SecRemoteDisableAsk => o.write_str("I-type ang handle mo para i-off ang remote control:"),
+        Msg::SecEnable => o.write_str("i-on"),
+        Msg::SecDisable => o.write_str("i-off"),
+        Msg::SecRemoteOn => o.write_str("Naka-on ang remote control"),
+        Msg::SecRemoteOff => o.write_str("Naka-off ang remote control"),
     }
 }

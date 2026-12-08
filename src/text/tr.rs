@@ -138,5 +138,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "{n} yeniden etkinleştirilemedi"),
         Msg::SecShredding => o.write_str("parçalanıyor"),
         Msg::SecShredFailed => o.write_str("parçalama başlamadı"),
+        Msg::SecRemote { on } => o.write_str(if on { "uzaktan kontrol: açık" } else { "uzaktan kontrol: kapalı" }),
+        Msg::SecRemoteHint => o.write_str("Diğer cihazlarının bu cihazı kontrol etmesine izin verir: üzerinde komut çalıştırmasına ve köprü üzerinden kullanmasına. Burada handle'ınla açana kadar kapalıdır, yalnızca bu cihazda, asla eşitlenmez: kaybolan ya da başkasının kodunu çalıştıran bir telefon, sahip olduğun her bilgisayara giden bir yol olmamalı."),
+        Msg::SecRemoteEnableAsk => o.write_str("Uzaktan kontrolü AÇMAK için handle'ını yaz. Bundan sonra diğer cihazların bu cihazı kontrol edebilir."),
+        Msg::SecRemoteDisableAsk => o.write_str("Uzaktan kontrolü kapatmak için handle'ını yaz:"),
+        Msg::SecEnable => o.write_str("aç"),
+        Msg::SecDisable => o.write_str("kapat"),
+        Msg::SecRemoteOn => o.write_str("Uzaktan kontrol açık"),
+        Msg::SecRemoteOff => o.write_str("Uzaktan kontrol kapalı"),
     }
 }

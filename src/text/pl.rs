@@ -157,5 +157,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "nie udało się przywrócić {n}"),
         Msg::SecShredding => o.write_str("niszczę"),
         Msg::SecShredFailed => o.write_str("niszczenie się nie zaczęło"),
+        Msg::SecRemote { on } => o.write_str(if on { "zdalne sterowanie: włączone" } else { "zdalne sterowanie: wyłączone" }),
+        Msg::SecRemoteHint => o.write_str("Pozwala twoim innym urządzeniom sterować tym urządzeniem: uruchamiać na nim polecenia i obsługiwać je przez most. Wyłączone, dopóki nie włączysz go tutaj swoim handle, tylko na tym urządzeniu, nigdy nie synchronizowane: zgubiony telefon albo taki, na którym działa cudzy kod, nie może być wejściem do każdego twojego komputera."),
+        Msg::SecRemoteEnableAsk => o.write_str("Wpisz swój handle, by WŁĄCZYĆ zdalne sterowanie. Potem twoje inne urządzenia będą mogły sterować tym urządzeniem."),
+        Msg::SecRemoteDisableAsk => o.write_str("Wpisz swój handle, by wyłączyć zdalne sterowanie:"),
+        Msg::SecEnable => o.write_str("włącz"),
+        Msg::SecDisable => o.write_str("wyłącz"),
+        Msg::SecRemoteOn => o.write_str("Zdalne sterowanie jest włączone"),
+        Msg::SecRemoteOff => o.write_str("Zdalne sterowanie jest wyłączone"),
     }
 }

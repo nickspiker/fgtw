@@ -147,5 +147,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "не вдалося поновити {n}"),
         Msg::SecShredding => o.write_str("знищую"),
         Msg::SecShredFailed => o.write_str("знищення не почалося"),
+        Msg::SecRemote { on } => o.write_str(if on { "віддалене керування: увімк" } else { "віддалене керування: вимк" }),
+        Msg::SecRemoteHint => o.write_str("Дозволяє твоїм іншим пристроям керувати цим: виконувати на ньому команди та працювати з ним через міст. Вимкнено, доки ти не увімкнеш тут своїм handle, лише на цьому пристрої, ніколи не синхронізується: загублений телефон або телефон із чужим кодом не має бути входом на кожен твій комп'ютер."),
+        Msg::SecRemoteEnableAsk => o.write_str("Введи свій handle, щоб УВІМКНУТИ віддалене керування. Після цього твої інші пристрої зможуть керувати цим."),
+        Msg::SecRemoteDisableAsk => o.write_str("Введи свій handle, щоб вимкнути віддалене керування:"),
+        Msg::SecEnable => o.write_str("увімкнути"),
+        Msg::SecDisable => o.write_str("вимкнути"),
+        Msg::SecRemoteOn => o.write_str("Віддалене керування увімкнено"),
+        Msg::SecRemoteOff => o.write_str("Віддалене керування вимкнено"),
     }
 }

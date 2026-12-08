@@ -138,5 +138,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "kurejesha {n} kumeshindikana"),
         Msg::SecShredding => o.write_str("inasaga"),
         Msg::SecShredFailed => o.write_str("kusaga hakukuanza"),
+        Msg::SecRemote { on } => o.write_str(if on { "udhibiti wa mbali: umewashwa" } else { "udhibiti wa mbali: umezimwa" }),
+        Msg::SecRemoteHint => o.write_str("Huruhusu vifaa vyako vingine kudhibiti kifaa hiki: kuendesha amri juu yake na kukitumia kupitia daraja. Umezimwa hadi uuwashe hapa kwa handle yako, kwenye kifaa hiki pekee, hausawazishwi kamwe: simu iliyopotea au inayoendesha msimbo wa mtu mwingine haipaswi kuwa njia ya kuingia kwenye kila kompyuta yako."),
+        Msg::SecRemoteEnableAsk => o.write_str("Andika handle yako ili KUWASHA udhibiti wa mbali. Baada ya hii, vifaa vyako vingine vinaweza kudhibiti kifaa hiki."),
+        Msg::SecRemoteDisableAsk => o.write_str("Andika handle yako ili kuzima udhibiti wa mbali:"),
+        Msg::SecEnable => o.write_str("washa"),
+        Msg::SecDisable => o.write_str("zima"),
+        Msg::SecRemoteOn => o.write_str("Udhibiti wa mbali umewashwa"),
+        Msg::SecRemoteOff => o.write_str("Udhibiti wa mbali umezimwa"),
     }
 }

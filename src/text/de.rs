@@ -144,5 +144,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "{n} wiederherstellen fehlgeschlagen"),
         Msg::SecShredding => o.write_str("wird geschreddert"),
         Msg::SecShredFailed => o.write_str("das Schreddern hat nicht begonnen"),
+        Msg::SecRemote { on } => o.write_str(if on { "Fernsteuerung: an" } else { "Fernsteuerung: aus" }),
+        Msg::SecRemoteHint => o.write_str("Erlaubt deinen anderen Geräten, dieses Gerät zu steuern: Befehle darauf auszuführen und es über die Brücke zu bedienen. Aus, bis du es hier mit deinem Handle einschaltest, nur auf diesem Gerät, nie synchronisiert: ein verlorenes Handy oder eines, auf dem fremder Code läuft, darf kein Zugang zu jedem deiner Computer sein."),
+        Msg::SecRemoteEnableAsk => o.write_str("Tippe dein Handle, um die Fernsteuerung EINZUSCHALTEN. Danach können deine anderen Geräte dieses hier steuern."),
+        Msg::SecRemoteDisableAsk => o.write_str("Tippe dein Handle, um die Fernsteuerung auszuschalten:"),
+        Msg::SecEnable => o.write_str("einschalten"),
+        Msg::SecDisable => o.write_str("ausschalten"),
+        Msg::SecRemoteOn => o.write_str("Fernsteuerung ist an"),
+        Msg::SecRemoteOff => o.write_str("Fernsteuerung ist aus"),
     }
 }

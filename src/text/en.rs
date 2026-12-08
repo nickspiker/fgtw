@@ -137,5 +137,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "reinstating {n} failed"),
         Msg::SecShredding => o.write_str("shredding"),
         Msg::SecShredFailed => o.write_str("shredding did not start"),
+        Msg::SecRemote { on } => o.write_str(if on { "remote control: on" } else { "remote control: off" }),
+        Msg::SecRemoteHint => o.write_str("Lets your other devices control this one: run commands on it and work it over the bridge. Off until you turn it on here with your handle, on this device only, never synced: a phone that is lost or running someone else's code must not be a way into every computer you own."),
+        Msg::SecRemoteEnableAsk => o.write_str("Type your handle to turn remote control ON. After this, your other devices can control this one."),
+        Msg::SecRemoteDisableAsk => o.write_str("Type your handle to turn remote control off:"),
+        Msg::SecEnable => o.write_str("enable"),
+        Msg::SecDisable => o.write_str("disable"),
+        Msg::SecRemoteOn => o.write_str("Remote control is on"),
+        Msg::SecRemoteOff => o.write_str("Remote control is off"),
     }
 }

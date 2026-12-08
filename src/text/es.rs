@@ -137,5 +137,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "no se pudo restituir {n}"),
         Msg::SecShredding => o.write_str("triturando"),
         Msg::SecShredFailed => o.write_str("la trituración no empezó"),
+        Msg::SecRemote { on } => o.write_str(if on { "control remoto: activado" } else { "control remoto: desactivado" }),
+        Msg::SecRemoteHint => o.write_str("Permite que tus otros dispositivos controlen este: ejecutar comandos en él y manejarlo a través del puente. Desactivado hasta que lo actives aquí con tu handle, solo en este dispositivo, nunca se sincroniza: un teléfono perdido o que ejecuta código ajeno no debe ser una entrada a todos tus ordenadores."),
+        Msg::SecRemoteEnableAsk => o.write_str("Escribe tu handle para ACTIVAR el control remoto. Después, tus otros dispositivos podrán controlar este."),
+        Msg::SecRemoteDisableAsk => o.write_str("Escribe tu handle para desactivar el control remoto:"),
+        Msg::SecEnable => o.write_str("activar"),
+        Msg::SecDisable => o.write_str("desactivar"),
+        Msg::SecRemoteOn => o.write_str("El control remoto está activado"),
+        Msg::SecRemoteOff => o.write_str("El control remoto está desactivado"),
     }
 }

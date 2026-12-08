@@ -138,5 +138,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "i rahua te whakahoki i a {n}"),
         Msg::SecShredding => o.write_str("e haehae ana"),
         Msg::SecShredFailed => o.write_str("kāore te haehae i tīmata"),
+        Msg::SecRemote { on } => o.write_str(if on { "mana tawhiti: kā" } else { "mana tawhiti: weto" }),
+        Msg::SecRemoteHint => o.write_str("Ka tuku i ō atu pūrere kia whakahaere i tēnei pūrere: kia whakahaere tono i runga, kia whakamahi hoki mā te piriti. Ka weto tonu kia whakakāngia e koe i konei mā tō handle, i tēnei pūrere anake, kāore e tukutahitia: ko tētahi waea kua ngaro, e whakahaere ana rānei i te waehere a tētahi atu, kaua e waiho hei huarahi ki ō rorohiko katoa."),
+        Msg::SecRemoteEnableAsk => o.write_str("Tāurua tō handle hei WHAKAKĀ i te mana tawhiti. I muri i tēnei, ka taea e ō atu pūrere tēnei pūrere te whakahaere."),
+        Msg::SecRemoteDisableAsk => o.write_str("Tāurua tō handle hei whakaweto i te mana tawhiti:"),
+        Msg::SecEnable => o.write_str("whakakā"),
+        Msg::SecDisable => o.write_str("whakaweto"),
+        Msg::SecRemoteOn => o.write_str("Kua kā te mana tawhiti"),
+        Msg::SecRemoteOff => o.write_str("Kua weto te mana tawhiti"),
     }
 }

@@ -416,6 +416,22 @@ pub enum Msg<'a> {
     /// One-line. A shred or a wipe under way (it ends in the app starting fresh), and one that did not start.
     SecShredding,
     SecShredFailed,
+    /// Photon's and ferros's. One-line. The device remote control switch's pill, as it stands.
+    SecRemote { on: bool },
+    /// Photon's and ferros's. Wrapping. Under the switch: what it lets the person's other devices do, and that it is off until turned on here.
+    SecRemoteHint,
+    /// Photon's and ferros's. Wrapping. Over the handle box when the switch is being turned on.
+    SecRemoteEnableAsk,
+    /// Photon's and ferros's. Wrapping. Over the handle box when the switch is being turned off.
+    SecRemoteDisableAsk,
+    /// Photon's and ferros's. One-line. The pill that turns a handle-gated switch on.
+    SecEnable,
+    /// Photon's and ferros's. One-line. The pill that turns a handle-gated switch off.
+    SecDisable,
+    /// Photon's and ferros's. One-line. Said when the switch has gone on.
+    SecRemoteOn,
+    /// Photon's and ferros's. One-line. Said when the switch has gone off.
+    SecRemoteOff,
 }
 
 /// Message `m` in language `l`, written into `o`.
@@ -579,6 +595,15 @@ mod tests {
         add(Msg::SecReinstateFailed(H), 1, true);
         add(Msg::SecShredding, 0, true);
         add(Msg::SecShredFailed, 0, true);
+        add(Msg::SecRemote { on: false }, 0, true);
+        add(Msg::SecRemote { on: true }, 0, true);
+        add(Msg::SecRemoteHint, 0, false);
+        add(Msg::SecRemoteEnableAsk, 0, false);
+        add(Msg::SecRemoteDisableAsk, 0, false);
+        add(Msg::SecEnable, 0, true);
+        add(Msg::SecDisable, 0, true);
+        add(Msg::SecRemoteOn, 0, true);
+        add(Msg::SecRemoteOff, 0, true);
         v
     }
 

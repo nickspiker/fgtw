@@ -138,5 +138,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "gagal memulihkan {n}"),
         Msg::SecShredding => o.write_str("mencacah"),
         Msg::SecShredFailed => o.write_str("pencacahan tidak dimulai"),
+        Msg::SecRemote { on } => o.write_str(if on { "kendali jarak jauh: aktif" } else { "kendali jarak jauh: nonaktif" }),
+        Msg::SecRemoteHint => o.write_str("Mengizinkan perangkatmu yang lain mengendalikan perangkat ini: menjalankan perintah di sini dan mengoperasikannya lewat jembatan. Nonaktif sampai kamu mengaktifkannya di sini dengan handle-mu, hanya di perangkat ini, tidak pernah disinkronkan: ponsel yang hilang atau menjalankan kode orang lain tidak boleh menjadi jalan masuk ke setiap komputermu."),
+        Msg::SecRemoteEnableAsk => o.write_str("Ketik handle-mu untuk MENGAKTIFKAN kendali jarak jauh. Setelah ini, perangkatmu yang lain dapat mengendalikan perangkat ini."),
+        Msg::SecRemoteDisableAsk => o.write_str("Ketik handle-mu untuk menonaktifkan kendali jarak jauh:"),
+        Msg::SecEnable => o.write_str("aktifkan"),
+        Msg::SecDisable => o.write_str("nonaktifkan"),
+        Msg::SecRemoteOn => o.write_str("Kendali jarak jauh aktif"),
+        Msg::SecRemoteOff => o.write_str("Kendali jarak jauh nonaktif"),
     }
 }

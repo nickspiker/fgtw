@@ -137,5 +137,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "khôi phục {n} thất bại"),
         Msg::SecShredding => o.write_str("đang hủy vụn"),
         Msg::SecShredFailed => o.write_str("việc hủy vụn chưa bắt đầu"),
+        Msg::SecRemote { on } => o.write_str(if on { "điều khiển từ xa: bật" } else { "điều khiển từ xa: tắt" }),
+        Msg::SecRemoteHint => o.write_str("Cho phép các thiết bị khác của bạn điều khiển thiết bị này: chạy lệnh trên nó và thao tác với nó qua cầu nối. Tắt cho đến khi bạn bật tại đây bằng handle của bạn, chỉ trên thiết bị này, không bao giờ đồng bộ: một chiếc điện thoại bị mất hoặc đang chạy mã của người khác không được là lối vào mọi máy tính của bạn."),
+        Msg::SecRemoteEnableAsk => o.write_str("Gõ handle của bạn để BẬT điều khiển từ xa. Sau đó, các thiết bị khác của bạn có thể điều khiển thiết bị này."),
+        Msg::SecRemoteDisableAsk => o.write_str("Gõ handle của bạn để tắt điều khiển từ xa:"),
+        Msg::SecEnable => o.write_str("bật"),
+        Msg::SecDisable => o.write_str("tắt"),
+        Msg::SecRemoteOn => o.write_str("Điều khiển từ xa đang bật"),
+        Msg::SecRemoteOff => o.write_str("Điều khiển từ xa đang tắt"),
     }
 }

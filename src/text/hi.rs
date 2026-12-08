@@ -138,5 +138,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "{n} बहाल नहीं हो सका"),
         Msg::SecShredding => o.write_str("नष्ट हो रहा है"),
         Msg::SecShredFailed => o.write_str("नष्ट करना शुरू नहीं हुआ"),
+        Msg::SecRemote { on } => o.write_str(if on { "रिमोट कंट्रोल: चालू" } else { "रिमोट कंट्रोल: बंद" }),
+        Msg::SecRemoteHint => o.write_str("तुम्हारे दूसरे डिवाइस को इस डिवाइस को नियंत्रित करने देता है: इस पर कमांड चलाना और ब्रिज के ज़रिए इसे चलाना। जब तक तुम इसे यहाँ अपने हैंडल से चालू न करो तब तक बंद, सिर्फ़ इसी डिवाइस पर, कभी सिंक नहीं होता: खोया हुआ फ़ोन या किसी और का कोड चला रहा फ़ोन तुम्हारे हर कंप्यूटर में घुसने का रास्ता नहीं होना चाहिए।"),
+        Msg::SecRemoteEnableAsk => o.write_str("रिमोट कंट्रोल चालू करने के लिए अपना हैंडल लिखो। इसके बाद तुम्हारे दूसरे डिवाइस इस डिवाइस को नियंत्रित कर सकते हैं।"),
+        Msg::SecRemoteDisableAsk => o.write_str("रिमोट कंट्रोल बंद करने के लिए अपना हैंडल लिखो:"),
+        Msg::SecEnable => o.write_str("चालू करो"),
+        Msg::SecDisable => o.write_str("बंद करो"),
+        Msg::SecRemoteOn => o.write_str("रिमोट कंट्रोल चालू है"),
+        Msg::SecRemoteOff => o.write_str("रिमोट कंट्रोल बंद है"),
     }
 }

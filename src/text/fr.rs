@@ -146,5 +146,13 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecReinstateFailed(n) => write!(o, "le rétablissement de {n} a échoué"),
         Msg::SecShredding => o.write_str("broyage"),
         Msg::SecShredFailed => o.write_str("le broyage n\u{2019}a pas commencé"),
+        Msg::SecRemote { on } => o.write_str(if on { "contrôle à distance : activé" } else { "contrôle à distance : désactivé" }),
+        Msg::SecRemoteHint => o.write_str("Permet à tes autres appareils de contrôler celui-ci : y exécuter des commandes et le piloter via le pont. Désactivé tant que tu ne l'actives pas ici avec ton handle, sur cet appareil seulement, jamais synchronisé : un téléphone perdu ou qui exécute le code de quelqu'un d'autre ne doit pas être une porte d'entrée vers tous tes ordinateurs."),
+        Msg::SecRemoteEnableAsk => o.write_str("Écris ton handle pour ACTIVER le contrôle à distance. Après ça, tes autres appareils peuvent contrôler celui-ci."),
+        Msg::SecRemoteDisableAsk => o.write_str("Écris ton handle pour désactiver le contrôle à distance :"),
+        Msg::SecEnable => o.write_str("activer"),
+        Msg::SecDisable => o.write_str("désactiver"),
+        Msg::SecRemoteOn => o.write_str("Le contrôle à distance est activé"),
+        Msg::SecRemoteOff => o.write_str("Le contrôle à distance est désactivé"),
     }
 }
