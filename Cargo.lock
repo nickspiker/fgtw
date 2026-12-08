@@ -398,6 +398,7 @@ dependencies = [
  "fips205",
  "fn-dsa",
  "fn-dsa-vrfy",
+ "ihi",
  "num-bigint",
  "rand",
  "rand_chacha",
@@ -585,6 +586,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "ihi"
+version = "0.0.48"
+dependencies = [
+ "blake3",
+ "i256",
+ "sha2",
+ "sha3",
+ "vsf",
 ]
 
 [[package]]

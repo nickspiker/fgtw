@@ -92,10 +92,27 @@ pub fn verb(name: &str) -> Option<&'static Verb> {
 
 // ── The session ──
 
-const HELLO: &str = "bridge_hello";
-const WELCOME: &str = "bridge_welcome";
-const ASK: &str = "bridge_ask";
-const ANSWER: &str = "bridge_answer";
+/// The four documents of a session, each named by its one section. Public so a carrier tells them apart with these and never repeats the strings.
+pub const HELLO: &str = "bridge_hello";
+pub const WELCOME: &str = "bridge_welcome";
+pub const ASK: &str = "bridge_ask";
+pub const ANSWER: &str = "bridge_answer";
+
+/// Which of the bridge's documents a piece of the wire is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Hello,
+    Welcome,
+    Ask,
+    Answer,
+}
+
+/// Which of the bridge's four documents `bytes` is, by its section's name; `None` for anything else. It reads the name only: the document is checked by whichever of `welcome`, `finish`, `take` or `answered` it is handed to.
+pub fn kind(bytes: &[u8]) -> Option<Kind> {
+    let (header, end) = VsfHeader::decode(bytes).ok()?;
+    let s = header.primary_section(bytes, end).ok()?;
+    [(HELLO, Kind::Hello), (WELCOME, Kind::Welcome), (ASK, Kind::Ask), (ANSWER, Kind::Answer)].into_iter().find(|(n, _)| s.name == *n).map(|(_, k)| k)
+}
 
 /// Why a session did not open, or a document was not one of the bridge's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,6 +585,15 @@ mod tests {
         assert_ne!(log.id(), Verb { answers: Answers::Value, ..log }.id(), "a verb given another answer is another verb");
         assert_ne!(log.id(), Verb { domain: "photon", ..log }.id(), "the same name in an app's list is the app's verb");
         assert_eq!(log.id(), Verb { default_on: false, ..log }.id(), "a host's switch is not part of what the verb is");
+    }
+
+    #[test]
+    fn a_document_is_told_by_its_section() {
+        for (name, k) in [(HELLO, Kind::Hello), (WELCOME, Kind::Welcome), (ASK, Kind::Ask), (ANSWER, Kind::Answer)] {
+            assert_eq!(kind(&doc(name, vec![("n".to_string(), VsfType::u(0, false))]).unwrap()), Some(k));
+        }
+        assert_eq!(kind(&doc("session_blob", vec![("n".to_string(), VsfType::u(0, false))]).unwrap()), None, "a carrier's own document is not the bridge's");
+        assert_eq!(kind(b"not a document"), None);
     }
 
     #[test]

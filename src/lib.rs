@@ -113,6 +113,9 @@ pub mod profile;
 /// The fleet flows as machines (FLOWS.md): a device leaving, written once for every TOKEN app; each app carries out the actions with its own radios, vault and screen.
 #[cfg(feature = "flow")]
 pub mod flow;
+/// The identity's roots from a typed handle, the one place a handle becomes the seed and the proof (IDENTITY.md replaces it here).
+#[cfg(feature = "roots")]
+pub mod roots;
 /// One device of a fleet working another: the verb list, the session, the 256-bit request (BRIDGE.md).
 #[cfg(feature = "bridge")]
 pub mod bridge;

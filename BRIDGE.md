@@ -127,3 +127,15 @@ The module is pure logic: it makes and checks documents and holds a session's ke
 2. Streams: a verb whose answer keeps coming (a shell's output while it runs, a screen). The request opens it and names the stream; the stream is the carrier's.
 3. Photon's bridge moved onto this from its conversation rows (a dated pin for the old rows, or a flag day).
 4. The locked far device (ferros FLEET-SESSION.md's anchor and locked mode).
+
+## 7. Asked for by ferros, the owner's to decide (2026-12-08)
+
+The first slice of ferros's fleet session is built on this module (ferros docs/FLEET-SESSION.md, "The first slice" and "The WAN"). It produced these requests. Each one changes the verb list or what goes on the wire, so none is taken here without the owner's word; ferros works around each for now.
+
+0. **The carrier binding.** ferros wraps the session in four sections of its own: `session_blob` (a sealed blob in pieces), `session_refused`, `session_who`, `session_here`. Asked: adopt them here as the carrier binding of §6.0, or bless them as ferros's. Adopting means Photon's carrier uses the same four names.
+1. **Verbs outside the list.** ferros wants `console`, `screen` and `facts`. Asked: add them to `VERBS`, or allow a per-OS verb domain ("ferros") beside the fleet's. §0's rule is one list; a per-OS domain is an exception to it and should be stated as one.
+2. **A key as an argument.** A verb row that takes a key as a sealed blob, for the person's sealed things. The owner's direction (2026-12-08): that key travels "thru our regular Photon protocol", the device-to-device bridge Photon already has, and no new transport.
+3. **What a punch probe's signature covers.** Today each app decides. Asked: fgtw owns the digest, as it owns `hello_digest`.
+
+Taken without a decision, since they change no behaviour: the four section names are public (`HELLO`, `WELCOME`, `ASK`, `ANSWER`) with `kind(bytes)` to tell which one a document is, and `roots` gives the one function from a typed handle to the identity roots (IDENTITY.md replaces it in one place).
+Left for their own pass: `traverse::session` taking time as an argument so it builds without std (Photon's traversal rides on it, so it wants a field check), and a plain relay endpoint on fgtw.org (the worker's, and a deploy).

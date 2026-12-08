@@ -22,7 +22,7 @@ crate-type = ["rlib"]
 # `fanout` adds the per-member fan-out + roster codec + pairing words (extra crypto deps); a wasm signer can enable it without `client`.
 # `client` adds the std HTTP oracle (fetch-then-sign, announce, publish) that only real clients need — the worker never enables it. It implies `fanout`.
 default = ["std", "client"]
-# `std` is what the host apps and the worker have; without it the crate is `no_std` + `alloc` — the fold, the key bundle and egg verification, the bind request, the fan-out OPEN, the pairing words — for a bare-metal consumer (ferros's Photon client, 2026-10-26). `std` adds the clock-stamped builders' seed mirror, the seal side of the fan-out (an OS RNG), scoped blobs, the fleet-state codec (vsf's text tables), the phonebook/traverse/pipe helpers (std::net), and the pairing word index.
+# `std` is what the host apps and the worker have; without it the crate is `no_std` + `alloc` — the fold, the key bundle and egg verification, the bind request, the fan-out OPEN, the pairing words — for a bare-metal consumer (ferros's Photon client, 2026-10-26). `std` adds the clock-stamped builders' seed mirror, the seal side of the fan-out (an OS RNG), scoped blobs, the fleet-state codec (vsf's text tables), the pairing word index, and `traverse::session` (path liveness, which reads the clock); the phonebook, the pipe envelopes and the rest of `traverse` are base and build without it.
 std = ["vsf/std", "vsf/crypto", "vsf/inspect", "dep:rand", "rand/std", "rand/std_rng", "voca?/std", "num-bigint?/std"]
 # `fanout` pulls the fan-out crypto + roster codec + pairing words and their deps; a wasm signer can enable it without `client`. The worker enables neither (base = fleet fold/verify only), so none of these deps reach its wasm surface.
 # vsf/text-encode is here for the fstate codec's published_name (`x` is Huffman text; the tables are ~9 MB, so this must never ride into the worker — and can't, fstate is cfg'd behind this feature).
@@ -39,6 +39,9 @@ profile = ["protocol", "vsf/x-compact"]
 flow = ["protocol"]
 # `bridge` is one device of a fleet working another (BRIDGE.md): the verb list, the two-message session and the 256-bit request, pure logic over `protocol`'s signing and the fan-out's key agreement and seal.
 bridge = ["protocol"]
+# `roots` is the one function from an identity seed to the identity's roots (src/roots.rs), over ihi's memory-hard proof alone; `roots-handle` adds the step from a typed handle, which needs vsf's full `x` text codec (ihi's `handle` feature).
+roots = ["dep:ihi"]
+roots-handle = ["roots", "ihi/handle"]
 # `text` is the fleet and identity words in all sixteen languages and the one language list (src/text.rs), shared by Photon and ferros. No deps of its own.
 text = []
 # `security` is the Security page as one model for every app (src/security.rs): the actions, the rows, their confirmations and the page's state, in `text`'s words; with `protocol`, the chain work of a revoke and a reinstatement too.
@@ -52,6 +55,9 @@ ed25519-dalek = { version = "2", default-features = false, features = ["alloc"] 
 # The two post-quantum egg families, VERIFY side — base, because the worker folds chains with the same code clients sign with. Both pure Rust, no build.rs, no C. `fn-dsa-vrfy` is the verify-only crate and declares no RNG; fips205 needs none to verify, so `default-rng` (which is what drags in getrandom) stays off here and is enabled by `client`.
 fn-dsa-vrfy = { version = "0.4", default-features = false }
 fips205 = { version = "0.4", default-features = false, features = ["slh_dsa_sha2_128s"] }
+
+# roots-only: the handle proof. A path dep like vsf, the same checkout Photon and ferros build against.
+ihi = { version = "0.0.48", path = "../ihi", default-features = false, features = ["proof"], optional = true }
 
 # fanout-only. Versions match photon's so the feature union shares one crate copy (not a second).
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
