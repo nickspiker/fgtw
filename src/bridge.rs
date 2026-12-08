@@ -269,17 +269,22 @@ pub fn verified_fanout(chain: &MembershipBlob, fanout_doc: &[u8]) -> Result<crat
 }
 
 fn hello_with(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32], fanout_doc: Option<&[u8]>) -> Result<(Opening, Vec<u8>), Refusal> {
+    let (half, public) = Half::new();
+    let bytes = hello_signed(signer, fleet_key, chain, host, &public, fanout_doc)?;
+    Ok((half.opening(&bytes, host)?, bytes))
+}
+
+/// The one place a hello is made: `operator_x` is the session's fresh X25519 public half, whoever holds its secret.
+fn hello_signed(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32], operator_x: &[u8; 32], fanout_doc: Option<&[u8]>) -> Result<Vec<u8>, Refusal> {
     let handle_proof = chain.genesis_handle_proof().ok_or(Refusal::Chain)?;
     let me = signer.keypair().public.to_bytes();
-    let secret = x25519_dalek::StaticSecret::from(crate::random32());
-    let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
-    let digest = hello_digest(&handle_proof, &me, host, &public);
+    let digest = hello_digest(&handle_proof, &me, host, operator_x);
     let device_eggs = signer.eggs(&digest, chain.declared_mask(&me));
     let epoch_eggs = pq::epoch_bundle(fleet_key).eggs(&digest, pq::ENVELOPE_TIER);
     let mut fields = vec![
         ("hp".to_string(), VsfType::hP(handle_proof.to_vec())),
         ("dk".to_string(), VsfType::ke(me.to_vec())),
-        ("xk".to_string(), VsfType::kx(public.to_vec())),
+        ("xk".to_string(), VsfType::kx(operator_x.to_vec())),
         ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&device_eggs))),
         ("ee".to_string(), VsfType::ge(pq::eggs_to_bytes(&epoch_eggs))),
     ];
@@ -287,8 +292,86 @@ fn hello_with(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &Membershi
         fields.push(("chain".to_string(), VsfType::ge(chain.to_vsf_bytes().map_err(|_| Refusal::Chain)?)));
         fields.push(("fan".to_string(), VsfType::ge(fan.to_vec())));
     }
-    let bytes = doc(HELLO, fields)?;
-    Ok((Opening { secret, digest, host: *host }, bytes))
+    doc(HELLO, fields)
+}
+
+// ── A hello signed for another process (the bridge riding an attest held elsewhere on the same computer) ──
+
+/// The request a session's holder makes of the attest's holder: sign a hello for this host over this fresh key.
+pub const SIGN: &str = "bridge_sign";
+/// The attest's holder's answer when it signs nothing; when it signs, the answer is the hello itself.
+pub const UNSIGNED: &str = "bridge_unsigned";
+
+/// Why no hello was signed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Unsigned {
+    /// Nobody is attested on this device.
+    NobodyAttested = 0,
+    /// The person has not turned the bridge on here.
+    BridgeOff = 1,
+    /// Attested and on, and the hello could not be made (not a member, locked out, no fleet key, no chain).
+    Refused = 2,
+}
+
+/// The session's fresh X25519 secret, in the hands of the process that will hold the session and nothing else.
+/// That process never holds a handle, a seed, the fleet key or a device key: it asks the attest's holder to sign over this half's public key ([`sign_request`]), and builds its [`Opening`] from the hello that comes back.
+pub struct Half {
+    secret: x25519_dalek::StaticSecret,
+}
+
+impl Half {
+    /// A fresh half and its public key.
+    pub fn new() -> (Self, [u8; 32]) {
+        let secret = x25519_dalek::StaticSecret::from(crate::random32());
+        let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+        (Self { secret }, public)
+    }
+
+    /// The opening for a hello signed over this half, for `host`.
+    /// Refused unless the hello is for this half's own public key: a hello over any other key opens a session this process cannot hold.
+    pub fn opening(self, hello: &[u8], host: &[u8; 32]) -> Result<Opening, Refusal> {
+        let s = section(hello, HELLO)?;
+        let (handle_proof, operator, operator_x) = (field32(&s, "hp")?, field32(&s, "dk")?, field32(&s, "xk")?);
+        if operator_x != x25519_dalek::PublicKey::from(&self.secret).to_bytes() {
+            return Err(Refusal::BadSignature);
+        }
+        let digest = hello_digest(&handle_proof, &operator, host, &operator_x);
+        Ok(Opening { secret: self.secret, digest, host: *host })
+    }
+}
+
+/// THE SESSION'S HOLDER ASKS: a hello for `host` over the public key of its [`Half`].
+pub fn sign_request(host: &[u8; 32], operator_x: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
+    doc(SIGN, vec![("host".to_string(), VsfType::ke(host.to_vec())), ("xk".to_string(), VsfType::kx(operator_x.to_vec()))])
+}
+
+/// THE ATTEST'S HOLDER READS the request: the host named and the key to sign over.
+pub fn sign_asked(request: &[u8]) -> Result<([u8; 32], [u8; 32]), Refusal> {
+    let s = section(request, SIGN)?;
+    Ok((field32(&s, "host")?, field32(&s, "xk")?))
+}
+
+/// THE ATTEST'S HOLDER SIGNS: a hello for `host` over a key whose secret another process holds, carrying the chain and the fan-out document so that process and the host need fetch nothing.
+/// The same hello [`hello_carrying`] makes; only where the session's secret lives differs.
+pub fn hello_for(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32], operator_x: &[u8; 32], fanout_doc: &[u8]) -> Result<Vec<u8>, Refusal> {
+    hello_signed(signer, fleet_key, chain, host, operator_x, Some(fanout_doc))
+}
+
+/// THE ATTEST'S HOLDER SIGNS NOTHING, and says why.
+pub fn unsigned(why: Unsigned) -> Result<Vec<u8>, Refusal> {
+    doc(UNSIGNED, vec![("why".to_string(), VsfType::u3(why as u8))])
+}
+
+/// Why no hello came back, when the answer is an [`UNSIGNED`] document; `None` when it is anything else.
+pub fn unsigned_why(answer: &[u8]) -> Option<Unsigned> {
+    let s = section(answer, UNSIGNED).ok()?;
+    match s.get_field("why").and_then(|f| f.values.first()) {
+        Some(VsfType::u3(0)) => Some(Unsigned::NobodyAttested),
+        Some(VsfType::u3(1)) => Some(Unsigned::BridgeOff),
+        Some(VsfType::u3(2)) => Some(Unsigned::Refused),
+        _ => None,
+    }
 }
 
 /// THE HOST ANSWERS a hello, holding nothing but its device key and public data: the fleet's `chain` and the fan-out header's epoch bundle (`epoch_pub`), each fetched or cached by its embedding.
@@ -765,5 +848,48 @@ mod tests {
         let bytes = offers(&table);
         assert_eq!(bytes.len(), table.len() * 32);
         assert_eq!(&bytes[..32], &table[0].id());
+    }
+    #[test]
+    fn a_hello_signed_for_another_process_opens_that_process_s_session() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        // The session's holder makes its half and asks; the attest's holder reads the request and signs.
+        let (half, public) = Half::new();
+        let request = sign_request(&pk(&b), &public).unwrap();
+        let (host_named, x) = sign_asked(&request).unwrap();
+        assert_eq!((host_named, x), (pk(&b), public));
+        let hello_doc = hello_for(&a, &FLEET_KEY, &chain, &host_named, &x, b"fan").unwrap();
+        assert_eq!(unsigned_why(&hello_doc), None, "a hello is not a refusal");
+        // The holder builds its opening from the hello and the chain the hello carries, and the host answers as it answers any hello.
+        let carried = carried(&hello_doc).unwrap().expect("the hello carries the chain");
+        let opening = half.opening(&hello_doc, &pk(&b)).unwrap();
+        let (mut host, operator_key, welcome_doc) = welcome(&b, &chain, &epoch_pub(), &hello_doc).unwrap();
+        assert_eq!(operator_key, pk(&a), "the host sees the attested device, not the process that asked");
+        let mut operator = opening.finish(&carried.chain, &welcome_doc).unwrap();
+        let asked = operator.ask(verb("offers").unwrap(), None).unwrap();
+        let hit = host.take(&on(), &asked.request).unwrap();
+        let answer = host.answer(&hit, Verdict::Done, &[7; 32]);
+        assert!(operator.answered(&answer).is_some());
+    }
+
+    #[test]
+    fn a_hello_over_someone_else_s_key_gives_no_opening() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let (half, _) = Half::new();
+        let (_, other) = Half::new();
+        let hello_doc = hello_for(&a, &FLEET_KEY, &chain, &pk(&b), &other, b"fan").unwrap();
+        assert!(matches!(half.opening(&hello_doc, &pk(&b)), Err(Refusal::BadSignature)));
+    }
+
+    #[test]
+    fn a_refusal_to_sign_says_why_and_is_not_a_hello() {
+        for why in [Unsigned::NobodyAttested, Unsigned::BridgeOff, Unsigned::Refused] {
+            let answer = unsigned(why).unwrap();
+            assert_eq!(unsigned_why(&answer), Some(why));
+            assert_eq!(kind(&answer), None);
+            let (half, _) = Half::new();
+            assert!(half.opening(&answer, &[2; 32]).is_err());
+        }
     }
 }
