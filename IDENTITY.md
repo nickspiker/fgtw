@@ -24,6 +24,15 @@ What stands the other way today, and so moves: the identity seed is derived from
 
 **Open.** What vouches for ferros to a remote party (the boot chain's hardware root). Whether an identity may be minted off ferros at all, or only attached there. What total loss means once typing the handle re-derives nothing.
 
+### What ferros holds today (the ferros session's answers, 2026-12-08; its own words on what it did not verify stand)
+
+- **Nothing vouches for a ferros build to a remote party.** Locally, a locked device's bootloader verifies boot and vbmeta against the ferros AVB key, and the kernel runs native code only under a ferros-signed capsule or a ferros-signed warrant naming the kist capsule's BLAKE3. No statement leaves the device: ferros uses no hardware key attestation, and the device key is rooted in the ira, which "binds, it does not protect". The ferros session believes, unverified, that the ira does not fold in the boot key or the lock state, so the same die under another kernel could derive the same device key.
+- **A mint record is small to build and only as strong as that.** The kernel knows its own commit, its program set hash, and a kist capsule's BLAKE3 and warrant at start, so a kernel-made, device-key-signed "minted by kist X on build Y" is easy. Its strength is the ira's floor until something hardware-rooted tells a remote party "locked, ferros key". **This is the real open item of the mint.**
+- **The generator is KOHI**, not RNDR (absent on the Tensor G3). KOHI mixes health-tested sources and refuses with too few healthy ones; the target is four independent sources. Secrets already take a second independent source: the device-only secret is KOHI gathered fresh for that secret alone, mixed by BLAKE3 with the wairua's keyed stream (`fresh_secret`, `device_secret_mix`). A mint should call that same path. Whether the owner meant this or PIPE, his FPGA generator, by "the good generator" is **open, his to say**.
+- **ferros derives the identity seed from the typed handle in several places**: the identity root at attest (AUTH.md), unlock at boot and the kept NFC tags, and the fleet session's origin on a computer (FLEET-SESSION.md §3 and §5: "the handle typed into the window, the seed and the fleet key in RAM only"). The ferros session is keeping handle-to-seed behind one function so this sketch can replace it.
+
+**Open, and owed to the ferros session when settled: what a typed handle yields on a device that holds nothing yet.** Under §0 it yields a lookup to the identity public key, and no secret. The secret that the handle-derived seed supplies today has to come from somewhere else at an attest on a second device, and the bridge's attest on a computer is exactly that case.
+
 ## 2. The rename commitment
 
 **Decided.** Bitcoin style: a one-time secret is stored with the identity, hashed into a commitment published at genesis, and never disclosed until a rename.
