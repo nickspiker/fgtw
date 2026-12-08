@@ -374,6 +374,29 @@ pub fn unsigned_why(answer: &[u8]) -> Option<Unsigned> {
     }
 }
 
+/// WHERE THE ATTEST'S HOLDER LISTENS for a data directory, inside the runtime directory it keeps its process-lifetime files in: the first 8 bytes of BLAKE3 of the data directory's path, in hex, and `.sock`.
+/// The one rule for the name: the holder binds here, and a session's holder connects here.
+/// Keyed to the data directory so two holders on two data directories never share a socket.
+#[cfg(feature = "std")]
+pub fn socket_at(runtime: &std::path::Path, data: &std::path::Path) -> std::path::PathBuf {
+    let h = blake3::hash(data.to_string_lossy().as_bytes());
+    let name: String = h.as_bytes()[..8].iter().map(|b| alloc::format!("{b:02x}")).collect();
+    runtime.join(name + ".sock")
+}
+
+/// The socket of this user's attest holder where the environment names the usual places: the runtime directory `$XDG_RUNTIME_DIR/photon`, the data directory `photon` under `$XDG_CONFIG_HOME`, or under `$HOME/.config` when that is unset.
+/// `None` when the environment names no runtime directory or no home: the holder then listens somewhere only it knows, and it is asked for the path, never guessed at.
+#[cfg(feature = "std")]
+pub fn socket() -> Option<std::path::PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let runtime = set("XDG_RUNTIME_DIR")?.join("photon");
+    let config = match set("XDG_CONFIG_HOME") {
+        Some(c) => c,
+        None => set("HOME")?.join(".config"),
+    };
+    Some(socket_at(&runtime, &config.join("photon")))
+}
+
 /// THE HOST ANSWERS a hello, holding nothing but its device key and public data: the fleet's `chain` and the fan-out header's epoch bundle (`epoch_pub`), each fetched or cached by its embedding.
 /// Returns its side of the session, the operator's device key (proved), and the welcome to send.
 pub fn welcome(signer: &impl FleetSigner, chain: &MembershipBlob, epoch_pub: &KeyBundle, hello: &[u8]) -> Result<(Host, [u8; 32], Vec<u8>), Refusal> {
@@ -653,6 +676,19 @@ mod tests {
     }
     fn on() -> Vec<Verb> {
         VERBS.iter().copied().filter(|v| v.default_on).collect()
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_socket_is_named_by_the_data_directory_and_lives_in_the_runtime_directory() {
+        use std::path::Path;
+        let a = socket_at(Path::new("/run/user/x/photon"), Path::new("/home/x/.config/photon"));
+        assert_eq!(a.parent(), Some(Path::new("/run/user/x/photon")));
+        let name = a.file_name().unwrap().to_str().unwrap();
+        assert_eq!(name.len(), (8 << 1) + ".sock".len());
+        assert!(name.ends_with(".sock"));
+        assert_eq!(&name[..2], &alloc::format!("{:02x}", blake3::hash(b"/home/x/.config/photon").as_bytes()[0]));
+        assert_ne!(a, socket_at(Path::new("/run/user/x/photon"), Path::new("/home/x/other")));
     }
 
     #[test]
