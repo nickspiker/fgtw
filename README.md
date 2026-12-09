@@ -46,7 +46,7 @@ The crate does no I/O of its own: the app brings the transport (`client::FgtwTra
 Without `std` the embedding also gives it the time (`set_clock`) and the entropy (`set_entropy`) before anything is stamped or minted; `set_log` gives it somewhere to say what it did.
 
 ```toml
-fgtw = { version = "0.0.2", default-features = false, features = ["protocol"] }
+fgtw = { version = "0.0.3", default-features = false, features = ["protocol"] }
 ```
 
 Design notes that are not yet code: [`IDENTITY.md`](IDENTITY.md) (a sketch, nothing built) and [`PULSE.md`](PULSE.md) (anchored time, nothing built).

@@ -1,6 +1,8 @@
 [package]
 name = "fgtw"
-version = "0.0.2"
+version = "0.0.3"
+# The organisation's runway is not crate documentation.
+exclude = ["RUNWAY.md"]
 edition = "2021"
 authors = ["Nick Spiker <fractaldecoder@proton.me>"]
 description = "Fractal Gradient Trust Web, the client substrate for TOKEN identity: fleet membership, per-member fan-out of scoped keys, fleet-shared state, and the FGTW protocol. Shared by every TOKEN app (photon, calendar, …) and the FGTW worker."
@@ -56,7 +58,7 @@ fn-dsa-vrfy = { version = "0.4", default-features = false }
 fips205 = { version = "0.4", default-features = false, features = ["slh_dsa_sha2_128s"] }
 
 # roots-only: the handle proof. A path dep like vsf, the same checkout Photon and ferros build against.
-ihi = { version = "0.0.48", path = "../ihi", default-features = false, features = ["proof"], optional = true }
+ihi = { version = "0.0.49", path = "../ihi", default-features = false, features = ["proof"], optional = true }
 
 # fanout-only. Versions match photon's so the feature union shares one crate copy (not a second).
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
