@@ -3,16 +3,15 @@ name = "fgtw"
 version = "0.0.2"
 edition = "2021"
 authors = ["Nick Spiker <fractaldecoder@proton.me>"]
-description = "Fractal Gradient Trust Web — the client substrate for TOKEN identity: fleet membership, per-member fan-out of scoped keys, fleet-shared state, and the FGTW protocol. Shared by every TOKEN app (photon, calendar, …) and the FGTW worker."
+description = "Fractal Gradient Trust Web, the client substrate for TOKEN identity: fleet membership, per-member fan-out of scoped keys, fleet-shared state, and the FGTW protocol. Shared by every TOKEN app (photon, calendar, …) and the FGTW worker."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nickspiker/fgtw"
 readme = "README.md"
 keywords = ["identity", "fleet", "trust", "decentralized", "token"]
 categories = ["cryptography", "authentication"]
 
-# 0.0.0 is a name-reservation + live migration target.
-# Code migrates in from photon/src/network/fgtw/ per MIGRATION.md, module by module, keeping photon + the FGTW worker green at each step.
-# Consumers use it as a PATH dep during the migration (unpublished beyond the 0.0.0 reservation); real crates.io publish waits until vsf/spirix publish.
+# Code migrated in from photon/src/network/fgtw/ per MIGRATION.md, module by module, keeping photon + the FGTW worker green at each step (steps 0 to 4 done, step 5 in part).
+# Consumers use it as a PATH dep beside sibling checkouts of vsf, voca and ihi, which are path deps here too.
 
 [lib]
 crate-type = ["rlib"]

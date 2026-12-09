@@ -1,31 +1,31 @@
-//! # FGTW — Fractal Gradient Trust Web
+//! # FGTW: Fractal Gradient Trust Web
 //!
 //! The client substrate for **TOKEN identity**: one identity, many apps.
-//! A calendar, a messenger (photon), any TOKEN app rides the *same* fleet — same device keys, same membership chain, same per-member fan-out — and stores its own state in its own sealed scope.
+//! A calendar, a messenger (photon), any TOKEN app rides the *same* fleet (same device keys, same membership chain, same per-member fan-out) and stores its own state in its own sealed scope.
 //! This crate is that substrate, shared by every app and by the FGTW worker itself.
 //!
-//! ## Status: 0.0.0 scaffold
+//! ## Status
 //!
-//! Name reservation + architecture map.
-//! The modules below are **stubs**; code migrates in from `photon/src/network/fgtw/` per `MIGRATION.md`.
-//! Nothing here is load-bearing yet — photon and the worker still run their own copies until each module is moved and re-pointed, keeping both green at every step.
+//! The code has migrated in from `photon/src/network/fgtw/` per `MIGRATION.md`: steps 0 to 4 are done, and the fleet and pairing slice of step 5.
+//! Photon, ferros and the worker build against this crate; [`blob`] is the one module still empty.
+//! The feature list, with what each one compiles, is in `Cargo.toml` and the README.
 //!
 //! ## The split: `core` vs `client` (feature)
 //!
-//! - **core** — fleet fold/verify, fan-out crypto, protocol codec.
+//! - **core**: fleet fold/verify, fan-out crypto, protocol codec.
 //!   Compiles to WASM; the worker and every client share it.
 //!   This is where the old client/worker duplication (photon `fleet.rs` ↔ worker `fleet.rs`, kept in lockstep by hand via a known-answer test) collapses into one source of truth.
-//! - **client** (feature) — the std HTTP oracle: fetch-then-sign, announce, publish.
+//! - **client** (feature): the std HTTP oracle: fetch-then-sign, announce, publish.
 //!   Only real clients enable it; the worker never does.
 //!
-//! The crate is `no_std` + `alloc` without the `std` feature (on by default): the `no_std` consumer arrived 2026-10-26 — ferros's Photon client folds its fleet's chain, verifies a sponsor's eggs, opens its fan-out wrap and shows its pairing words on a bare-metal phone with no OS clock to stamp a document. Everything a verifier or a joiner needs lives in the base; what needs an OS (the seed oracle, the OS RNG for sealing, std::net, vsf's text tables) sits behind `std`.
+//! The crate is `no_std` + `alloc` without the `std` feature (on by default): the `no_std` consumer arrived 2026-10-26, ferros's Photon client folds its fleet's chain, verifies a sponsor's eggs, opens its fan-out wrap and shows its pairing words on a bare-metal device with no OS clock to stamp a document. Everything a verifier or a joiner needs lives in the base; what needs an OS (the seed oracle, the OS RNG for sealing, std::net, vsf's text tables) sits behind `std`.
 //!
 //! ## What lives here (generic) vs stays in photon (messaging)
 //!
-//! **Here:** identity/device-key derivation ([`keys`]), attestation/announce, the fleet membership chain ([`fleet`]), the fan-out of scoped-key bundles (see [`fanout`]), fleet-shared state ([`fstate`]), avatar/blob storage, and the FGTW wire protocol ([`protocol`]).
+//! **Here:** identity/device-key derivation ([`keys`]), the attest verdict ([`attest`]), the fleet membership chain ([`fleet`]), the fan-out of the fleet key (see [`fanout`]), fleet-shared state ([`fstate`]), the person's identity space ([`space`]), and the frames between fleet devices ([`protocol`]); announce, avatar and blob storage are still photon's.
 //!
-//! **NOT here — stays in photon:** CLUTCH (friendship key exchange), Photon Transfer / the braid, presence ping/pong, contacts/conversations.
-//! That's *messaging*, not *identity* — the calendar doesn't want it.
+//! **NOT here, stays in photon:** CLUTCH (friendship key exchange), Photon Transfer / the braid, presence ping/pong, contacts/conversations.
+//! That's *messaging*, not *identity*: the calendar doesn't want it.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #[macro_use]
