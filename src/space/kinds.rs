@@ -335,6 +335,14 @@ pub const SOUND_IN_DO_NOT_DISTURB: Kind = Kind {
     reads: "u8",
 };
 
+/// Whether an alert's level follows the media's loudness.
+pub const SOUND_ALERTS_FOLLOW_MEDIA: Kind = Kind {
+    what: "sound alerts follow the media loudness",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 off, 1 on", "u")],
+    reads: "u8",
+};
+
 /// A kist's own level under its class, and its mute.
 pub const KIST_SOUND: Kind = Kind {
     what: "kist sound",
@@ -392,7 +400,7 @@ pub const TORCH_TIMEOUT: Kind = Kind {
 };
 
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {
