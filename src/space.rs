@@ -292,6 +292,12 @@ impl Baseline {
         }
     }
 
+    /// Whether the device's copy held exactly `value` for the fact (`kind`, `id`) when it last agreed with the space.
+    /// For an embedding that must tell a value of its copy that was reconciled before from one that never was, before it hands the copy to [`reconcile`] (ferros's WiFi networks: one typed and not yet joined is not the person's yet).
+    pub fn agrees(&self, kind: &[u8; 32], id: &[VsfType], value: &[VsfType]) -> bool {
+        self.get(&hash(&key_of(kind, id))) == Some(hash(&bytes_of(value)))
+    }
+
     pub fn len(&self) -> usize {
         self.seen.len()
     }
@@ -558,6 +564,17 @@ mod tests {
         b.set([3; 32], Some([4; 32]));
         b.set([1; 32], Some([2; 32]));
         assert_eq!(Baseline::from_doc(&b.to_doc(5).unwrap()).unwrap(), b);
+    }
+
+    #[test]
+    fn the_baseline_says_what_the_copy_last_agreed_to() {
+        let (mut space, mut base) = (Space::new(), Baseline::default());
+        let f = fact("apple", 0, 5);
+        assert!(!base.agrees(&f.kind, &f.id, &f.value), "never reconciled");
+        reconcile(&mut space, &mut base, core::slice::from_ref(&f), |_, _| true, A, 100);
+        assert!(base.agrees(&f.kind, &f.id, &f.value));
+        assert!(!base.agrees(&f.kind, &f.id, &[VsfType::i(6)]), "another value");
+        assert!(!base.agrees(&f.kind, &[VsfType::u(1, false)], &f.value), "another fact");
     }
 
     /// Two devices, two copies: device A arranges, device B is fresh (a factory reset); after one exchange B's copy is A's.

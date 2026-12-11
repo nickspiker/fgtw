@@ -399,8 +399,17 @@ pub const TORCH_TIMEOUT: Kind = Kind {
     reads: "u8",
 };
 
+/// A WiFi network the person joined on a ferros device, sealed inside its fact as the person key is (owner, 2026-12-07: "Obviously that stays with our identiy once connected").
+/// The name is sealed with the passphrase, so the space names no place the person has been: the id is the name's keyed hash under a key of the fleet key.
+pub const WIFI_NETWORK: Kind = Kind {
+    what: "WiFi network",
+    id_parts: &[p("the network's name hashed under a key of the fleet key", "hb")],
+    value_parts: &[p("the fleet key's fingerprint", "hb"), p("the name, the passphrase when it has one and whether it is joined only when asked, sealed under the fleet key", "v")],
+    reads: "ferros_space::wifi::Net",
+};
+
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {
