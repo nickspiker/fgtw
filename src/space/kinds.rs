@@ -243,8 +243,156 @@ pub const KEPT_NFC_TAG: Kind = Kind {
     reads: "(Vec<u8>, i64): the UID, when it was kept",
 };
 
+// ── ferros's device settings that follow the person (ferros docs/SETTINGS.md "What follows the person"; owner, 2026-12-11: a person's choice belongs to the identity and follows them to every device). ──
+// Each is the person's one choice, written by the settings page of a device that follows them and applied by the identity service of every device that does; a device's own document is never read up into one.
+
+/// A "require attest" guard (ferros docs/AUTH.md "Require attest"): on, its setting changes only by an approve on the attest screen.
+/// A device takes an on from here at its next join; an off here turns no device's guard off (that takes an approve on that device).
+pub const REQUIRE_ATTEST: Kind = Kind {
+    what: "require attest guard",
+    id_parts: &[p("the guard: 0 the charge cap, 1 what the device starts into, 2 developer mode", "u")],
+    value_parts: &[p("on, 1 or 0", "u")],
+    reads: "bool, off while unset",
+};
+
+/// The person's keyboard layout on ferros's honeycomb keyboard.
+pub const KEYBOARD_LAYOUT: Kind = Kind {
+    what: "keyboard layout",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 Dvorak, 1 QWERTY with Q on the bottom row", "u")],
+    reads: "u8",
+};
+
+/// How the display's white is set.
+pub const DISPLAY_WHITE: Kind = Kind {
+    what: "display white",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 absolute, 1 ambient (the room's white point), 2 paper (its white point and level)", "u")],
+    reads: "u8",
+};
+
+/// The person's theme.
+pub const THEME: Kind = Kind {
+    what: "theme",
+    id_parts: &[FLEET],
+    value_parts: &[p("the theme's place in ferros's list of themes, 0 grey", "u")],
+    reads: "u8",
+};
+
+/// The scale every app lays its page out by.
+pub const APP_SCALE: Kind = Kind {
+    what: "app scale",
+    id_parts: &[FLEET],
+    value_parts: &[p("64ths of an octave either side of one, from -64 (a half) to 64 (twice)", "i")],
+    reads: "i8",
+};
+
+/// The display's dither.
+pub const DISPLAY_DITHER: Kind = Kind {
+    what: "display dither",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 spatial and temporal, 1 spatial only", "u")],
+    reads: "u8",
+};
+
+/// The light scope's channel.
+pub const LIGHT_SCOPE: Kind = Kind {
+    what: "light scope",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 off, 1 to 6 the light sensor's channel the trace follows", "u")],
+    reads: "u8",
+};
+
+/// The sound mode.
+pub const SOUND_MODE: Kind = Kind {
+    what: "sound mode",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 sound, 1 vibrate, 2 silent", "u")],
+    reads: "u8",
+};
+
+/// A sound class's level under the volume.
+pub const SOUND_CLASS_LEVEL: Kind = Kind {
+    what: "sound class level",
+    id_parts: &[p("the class: 0 media, 1 alert, 2 voice, 3 alarm", "u")],
+    value_parts: &[p("sixteenths of an octave under the volume, 0 to 255", "u")],
+    reads: "u8",
+};
+
+/// The sound classes that play in silent.
+pub const SOUND_IN_SILENT: Kind = Kind {
+    what: "sound classes that play in silent",
+    id_parts: &[FLEET],
+    value_parts: &[p("a bit a class: 0 media, 1 alert, 2 voice, 3 alarm", "u")],
+    reads: "u8",
+};
+
+/// The sound classes that play while do not disturb is on.
+pub const SOUND_IN_DO_NOT_DISTURB: Kind = Kind {
+    what: "sound classes that play in do not disturb",
+    id_parts: &[FLEET],
+    value_parts: &[p("a bit a class: 0 media, 1 alert, 2 voice, 3 alarm", "u")],
+    reads: "u8",
+};
+
+/// A kist's own level under its class, and its mute.
+pub const KIST_SOUND: Kind = Kind {
+    what: "kist sound",
+    id_parts: &[p("the kist's thing, the same across its versions", "ht")],
+    value_parts: &[p("sixteenths of an octave under its class, 0 to 255", "u"), p("muted, 1 or 0", "u")],
+    reads: "(u8, bool): level, muted",
+};
+
+/// What the helm's buttons do.
+pub const HELM_BUTTONS: Kind = Kind {
+    what: "helm buttons",
+    id_parts: &[FLEET],
+    value_parts: &[p("a bit a choice, ferros_sys::helm's five, 0 each default", "u")],
+    reads: "u8",
+};
+
+/// Whether the screen lights only when nothing is near the proximity sensor.
+pub const PROXIMITY_WAKE: Kind = Kind {
+    what: "proximity wake",
+    id_parts: &[FLEET],
+    value_parts: &[p("on, 1 or 0", "u")],
+    reads: "bool",
+};
+
+/// The level the torch lights at.
+pub const TORCH_LEVEL: Kind = Kind {
+    what: "torch level",
+    id_parts: &[FLEET],
+    value_parts: &[p("1 to 255 on its perceptual dimmer, 0 the whole dimmer", "u")],
+    reads: "u8",
+};
+
+/// The torch's strobe.
+pub const TORCH_STROBE: Kind = Kind {
+    what: "torch strobe",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 steady, 1 to 193 32nds of an octave up from a flash every 4 s", "u")],
+    reads: "u8",
+};
+
+/// The lit share of each strobe flash.
+pub const TORCH_DUTY: Kind = Kind {
+    what: "torch duty",
+    id_parts: &[FLEET],
+    value_parts: &[p("256ths either side of a half, within 120", "i")],
+    reads: "i8",
+};
+
+/// When the torch turns itself off.
+pub const TORCH_TIMEOUT: Kind = Kind {
+    what: "torch timeout",
+    id_parts: &[FLEET],
+    value_parts: &[p("0 never, 1 to 161 16ths of an octave up from 16 s", "u")],
+    reads: "u8",
+};
+
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {
