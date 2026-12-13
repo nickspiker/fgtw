@@ -83,10 +83,11 @@ impl Kind {
 const FLEET: Part = p("the fleet's scope", "ke");
 
 /// A kist the person stowed.
+/// Its icon's content identity (since 2026-12-12, ferros's icons ahead of capsules) lets a device that has the list and not yet the capsule ask the person's other devices for the icon alone and check it; a reader from before takes no `hp` in the value and skips it.
 pub const KIST: Kind = Kind {
     what: "kist",
     id_parts: &[p("developer", "ke"), p("option", "hp")],
-    value_parts: &[p("capsule", "hb"), p("name", "a"), p("each want's right", "u"), p("each want's reason", "a"), p("where the capsule was fetched from", "nu"), p("each part of its version", "z")],
+    value_parts: &[p("capsule", "hb"), p("name", "a"), p("each want's right", "u"), p("each want's reason", "a"), p("where the capsule was fetched from", "nu"), p("each part of its version", "z"), p("its icon's content identity, the BLAKE3 of the capsule's icon section, once a device holding the capsule has read it", "hp")],
     reads: "([u8; 32], String, Vec<(u8, String)>): capsule, name, wants",
 };
 
