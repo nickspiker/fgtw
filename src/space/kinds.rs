@@ -418,8 +418,18 @@ pub const KIST_MAY_ASK_AGAIN: Kind = Kind {
     reads: "(bool, i64): on, and the entry's stamp as when; on while unset",
 };
 
+/// How coarse the place is that ferros's place-bound pucks (tide, sun, moon, compass, weather) keep and ask a forecast by (owner, 2026-12-13: "let's use morton, pick a default and let the user adjust").
+/// The depth of vsf's Morton-coded Dymaxion cell the place is cut to: 6 (a cell some 110 km across) to 14 (some 430 m); 0 or unset the default, depth 10 (some 6.9 km).
+/// The place itself is never a fact of the space: only how coarse it is kept.
+pub const PLACE_DEPTH: Kind = Kind {
+    what: "place depth",
+    id_parts: &[FLEET],
+    value_parts: &[p("the Dymaxion cell's depth, 6 to 14, 0 the default", "u")],
+    reads: "u8",
+};
+
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK, &KIST_MAY_ASK_AGAIN];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK, &KIST_MAY_ASK_AGAIN, &PLACE_DEPTH];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {
