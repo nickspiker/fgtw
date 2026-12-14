@@ -28,6 +28,18 @@ pub struct DeviceList {
     pub complete: bool,
     /// The alias's eggs over [`DeviceList::signing_bytes`], as an egg-list blob.
     pub sig: Vec<u8>,
+    /// A current fleet member's word for this list ([`Vouch`]); None on a list from before 2026-12-14, which no reader takes any more.
+    pub vouch: Option<Vouch>,
+}
+
+/// A fleet member's word for a list (photon docs/identity-anchor.md, 2026-12-14): the person key is derived from the identity, so whoever knows the handle can compute the alias's keys and sign a list as the alias. The alias's signature therefore names the list and proves nothing; a list is the person's only when a current member of their chain signed it too.
+/// Signed over [`DeviceList::vouch_bytes`]: the alias the list is for, and everything the alias signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vouch {
+    /// The fleet member that vouches.
+    pub device: Key,
+    /// That member's eggs over the vouch bytes, as an egg list.
+    pub sig: Vec<u8>,
 }
 
 impl DeviceList {
@@ -54,7 +66,43 @@ impl DeviceList {
         let msg = Self::signing_bytes(handle_proof, revision, &devices, complete);
         let mask = alias.bundle().map(|b| b.mask()).unwrap_or(crate::fleet::scheme::MASK_BASE);
         let sig = crate::pq::eggs_to_bytes(&alias.eggs(&msg, mask));
-        DeviceList { handle_proof: *handle_proof, revision, devices, complete, sig }
+        DeviceList { handle_proof: *handle_proof, revision, devices, complete, sig, vouch: None }
+    }
+
+    /// The bytes a fleet member signs to vouch for this list as alias `alias`'s: a domain, the alias's Ed25519 key, and the bytes the alias itself signed.
+    pub fn vouch_bytes(&self, alias: &Key) -> Vec<u8> {
+        let mut m = Vec::with_capacity(96 + self.devices.len() * 32);
+        m.extend_from_slice(b"fgtw.alias.devices.vouch.v1");
+        m.extend_from_slice(alias);
+        m.extend_from_slice(&Self::signing_bytes(&self.handle_proof, self.revision, &self.devices, self.complete));
+        m
+    }
+
+    /// This list with `member`'s word for it, signed with the schemes in `mask` (what the chain knows the member holds, `MembershipBlob::declared_mask` of its key).
+    #[cfg(feature = "sign")]
+    pub fn vouched(mut self, member: &(impl crate::pq::FleetSigner + ?Sized), mask: crate::fleet::scheme::Mask, alias: &Key) -> Self {
+        let device = member.keypair().public.to_bytes();
+        let sig = crate::pq::eggs_to_bytes(&member.eggs(&self.vouch_bytes(alias), mask));
+        self.vouch = Some(Vouch { device, sig });
+        self
+    }
+
+    /// Whether a current member of `chain` vouches for this list as alias `alias`'s: it folds as a member, the chain has not locked it out, and its every egg verifies against the bundle the chain holds for it.
+    pub fn vouch_holds(&self, alias: &Key, chain: &crate::fleet::MembershipBlob) -> Result<(), String> {
+        let Some(v) = &self.vouch else {
+            return Err("alias devices: no fleet member vouches for this list".to_string());
+        };
+        if !chain.is_member(&v.device) {
+            return Err("alias devices: the list is vouched for by a device that is no member".to_string());
+        }
+        if chain.all_locked().map_err(|e| format!("alias devices: the chain does not fold ({e:?})"))?.contains(&v.device) {
+            return Err("alias devices: the list is vouched for by a device the chain has locked out".to_string());
+        }
+        let bundle = chain.declared_bundle(&v.device).unwrap_or_else(|| KeyBundle::ed25519_only(&v.device));
+        if !eggs_from_bytes(&v.sig).is_ok_and(|eggs| crate::pq::verify_eggs(&eggs, &bundle, &self.vouch_bytes(alias), chain.declared_mask(&v.device))) {
+            return Err("alias devices: the member's word for this list does not verify".to_string());
+        }
+        Ok(())
     }
 
     /// The list with `device` in it, signed by the alias: None when the held list already names it, else the held devices and this one, at a revision past the held one (`now`, or one past the held when the clock is behind it), so the new list wins.
@@ -116,6 +164,10 @@ impl DeviceList {
         }
         sec.add_field("complete", VsfType::u(self.complete as usize, false));
         sec.add_field("sig", VsfType::ge(self.sig.clone()));
+        if let Some(v) = &self.vouch {
+            sec.add_field("vouch_device", VsfType::ke(v.device.to_vec()));
+            sec.add_field("vouch", VsfType::ge(v.sig.clone()));
+        }
         sec
     }
 
@@ -148,7 +200,13 @@ impl DeviceList {
             Some(VsfType::ge(b)) => b.clone(),
             _ => return Err("alias device list missing its signature".to_string()),
         };
-        Ok(DeviceList { handle_proof, revision, devices, complete, sig })
+        // The member's word: both fields or neither; one without the other is no list.
+        let vouch = match (first("vouch_device"), first("vouch")) {
+            (None, None) => None,
+            (Some(VsfType::ke(d)), Some(VsfType::ge(s))) if d.len() == 32 => Some(Vouch { device: d.as_slice().try_into().map_err(|_| "vouching device".to_string())?, sig: s.clone() }),
+            _ => return Err("alias device list: a member's word that is not a key and its eggs".to_string()),
+        };
+        Ok(DeviceList { handle_proof, revision, devices, complete, sig, vouch })
     }
 }
 
@@ -371,6 +429,7 @@ pub fn check_signed(binding: &[u8], list: &DeviceList, chain: &crate::fleet::Mem
     if !list.verify(&b.alias) {
         return Err("alias devices: the alias did not sign this list".to_string());
     }
+    list.vouch_holds(&b.alias_key(), chain)?;
     Ok(b)
 }
 
@@ -427,7 +486,13 @@ mod tests {
         let a = alias();
         let mask = chain.declared_mask(&member.keypair().public.to_bytes());
         let binding = crate::binding::Binding::sign(&member, mask, &HP, &[2; 32], &[3; 32], a.bundle().unwrap(), 2_000).to_vsf_bytes().unwrap();
-        let list = DeviceList::sign(&a, &HP, 2_001, vec![member.keypair().public.to_bytes(), [0x8a; 32]], false);
+        let ak = a.keypair().public.to_bytes();
+        let bare = DeviceList::sign(&a, &HP, 2_001, vec![member.keypair().public.to_bytes(), [0x8a; 32]], false);
+        assert!(check(&binding, &bare, &chain).is_err(), "the alias's signature alone is no longer the person's word: whoever knows the handle can make it");
+        let outsider = crate::pq::SigningBundle::derive(b"device z");
+        assert!(check(&binding, &bare.clone().vouched(&outsider, outsider.public().mask(), &ak), &chain).is_err(), "a device outside the chain cannot vouch");
+        assert!(check(&binding, &bare.clone().vouched(&member, mask, &[0x55; 32]), &chain).is_err(), "a vouch for another alias is not one for this");
+        let list = bare.vouched(&member, mask, &ak);
         let doc = slot_doc(&binding, &list, 2_002).unwrap();
         let (b, l) = from_slot_doc(&doc).unwrap();
         assert_eq!(l, list);
@@ -454,17 +519,18 @@ mod tests {
         let binding = crate::binding::Binding::sign(&member, mask, &HP, &[2; 32], &[3; 32], a.bundle().unwrap(), 2_000).to_vsf_bytes().unwrap();
         let mpk = member.keypair().public.to_bytes();
         let ferros = [0x8a; 32];
-        let list = DeviceList::sign(&a, &HP, 2_001, vec![mpk, opk, ferros], false);
+        let ak = a.keypair().public.to_bytes();
+        let list = DeviceList::sign(&a, &HP, 2_001, vec![mpk, opk, ferros], false).vouched(&member, mask, &ak);
         assert!(check(&binding, &list, &chain).is_ok());
 
         chain.lock_listed(&member, ferros, 2_002);
         assert_eq!(chain.listed_locked().unwrap(), vec![ferros]);
         assert_eq!(chain.fold().unwrap().len(), 2, "a device outside the membership is locked without touching it");
-        let stolen = DeviceList::sign(&a, &HP, 2_003, vec![mpk, opk, ferros], false);
+        let stolen = DeviceList::sign(&a, &HP, 2_003, vec![mpk, opk, ferros], false).vouched(&member, mask, &ak);
         assert!(check(&binding, &stolen, &chain).is_err(), "the alias signs, the chain refuses");
         assert!(check_signed(&binding, &stolen, &chain).is_ok(), "the signature itself is the person's");
         assert_eq!(locked_named(&stolen, &chain).unwrap(), vec![ferros]);
-        let pruned = DeviceList::revised(Some(&stolen), &a, &HP, &[], &[ferros], 2_004).unwrap();
+        let pruned = DeviceList::revised(Some(&stolen), &a, &HP, &[], &[ferros], 2_004).unwrap().vouched(&member, mask, &ak);
         assert!(pruned.newer_than(&stolen));
         assert!(check(&binding, &pruned, &chain).is_ok(), "the holder's revision without it checks");
 
