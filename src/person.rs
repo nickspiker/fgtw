@@ -22,6 +22,16 @@ fn kind(fleet_key: &[u8; 32]) -> [u8; 32] {
     crate::space::kinds::PERSON_KEY.id(&crate::space::kind_key(fleet_key))
 }
 
+/// The context the person key is derived from the identity seed under (owner, 2026-12-14: "Yes on the deriving person key form identity"; photon docs/identity-anchor.md).
+pub const DERIVE_CONTEXT: &str = "fgtw 2026-12-14 person key from the identity seed v0";
+
+/// The person key of the identity whose seed this is: one derivation, the same on every device that attests, so it is never minted, kept, sealed or lost.
+/// It replaces the minted key of 2026-11-12 below, which a fleet key rotation left sealed under a key no device kept (the owner's fleet, 2026-12-13).
+/// NOT A SECRET from whoever knows the handle, since the identity seed is the handle's: an alias made from it is a name, so nothing is sealed under an alias-derived key and what an alias signs is trusted only with a fleet member's signature beside it.
+pub fn derived(identity_seed: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key(DERIVE_CONTEXT, identity_seed)
+}
+
 /// The context the eggs are mixed under.
 pub const MINT_CONTEXT: &str = "ferros 2026-11-12 person key mint v0";
 /// The context of a person key's id (the fact's id, one way from the key).
@@ -483,5 +493,17 @@ mod tests {
         let mut s = Space::new();
         s.put(e);
         assert_eq!(find(&s, &HP, &FK), Found::Elsewhere { id: id(&a), minted: 100 });
+    }
+}
+
+#[cfg(test)]
+mod derived_tests {
+    /// The derivation is pinned: ferros's kernel and Photon must compute the same bytes from the same seed, and a changed context changes every person's alias.
+    #[test]
+    fn the_derived_person_key_is_pinned() {
+        let key = super::derived(&[0x11; 32]);
+        assert_eq!(key, blake3::derive_key("fgtw 2026-12-14 person key from the identity seed v0", &[0x11; 32]));
+        assert_ne!(key, super::derived(&[0x12; 32]));
+        assert_ne!(key, [0x11; 32]);
     }
 }
