@@ -5,6 +5,7 @@
 //! An identity-seed-only KEK is FORBIDDEN: a stolen attested device holds the seed, and a lock would be paper.
 //! Wraps bind the key FINGERPRINT, not the publish revision, so grow publishes (add a wrap, same key) never invalidate existing wraps.
 //! The key is minted only at genesis and on shrink (lock, self-departure); a locked/departed device is simply not a wrap target under the new key — and there is NO seal-under-the-prior-key chain (that would be a skeleton key).
+//! THE PAST runs the other way (photon docs/identity-anchor.md §4, 2026-12-15): every fleet key a rotation replaced rides the fan-out sealed under the CURRENT key ([`PastKey`]), so a device holding the current key opens whatever an older one sealed, and a locked-out device, which never gets the new key, reads nothing forward.
 //! A device recovers the current key by trial-decrypting its own wrap with its ira keypair + the identity seed — no live sibling, no ceremony, no side channel; the ira re-derives from the machine oracle, so a wiped device recovers by construction.
 //!
 //! This is the crypto core; the always-online transport that posts/fetches these blobs (and drives grow/shrink publishes) is the client's job.
@@ -160,8 +161,98 @@ pub fn fanout_open(
     None
 }
 
-/// Serialize a fan-out (revision + kfp + rotator + epoch public bundle + wraps) for the always-online slot. Opaque per-wrap ciphertext, so a plain length-framed layout; the envelope on the wire stays VSF. `revision` sits at the same offset as every prior version's epoch, so the worker's version-agnostic monotonic guard reads it unchanged. The rotator's device pubkey is public (it is in the membership chain).
+/// One fleet key a rotation replaced, sealed under the current one: its fingerprint in the clear (it names the key, as the header's names the current one) and the key itself as XChaCha20-Poly1305 ciphertext.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PastKey {
+    pub kfp: [u8; 32],
+    pub ct: Vec<u8>,
+}
+
+const PAST_MAGIC: &[u8; 3] = b"PST";
+/// A sealed past key on the wire: 32 bytes of key and the 16-byte tag.
+const PAST_CT_LEN: usize = 48;
+/// The most past keys one fan-out carries; the parser refuses more before it allocates.
+/// A key is minted at genesis and on a lock or a departure, so a person's fleet reaches this only by a thousand removals.
+pub const PAST_MOST: usize = 1 << 10;
+
+/// The AEAD key one past entry is sealed under: the current fleet key, bound to the fleet and to the past key's fingerprint.
+/// One key seals one plaintext only (the key that fingerprint names), so the fixed nonce is never used twice for different bytes, and a re-seal at a grow gives the same ciphertext.
+fn past_aead_key(handle_proof: &[u8; 32], current: &[u8; 32], prior_kfp: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("fgtw 2026-12-15 fleet key past v0");
+    h.update(current);
+    h.update(handle_proof);
+    h.update(prior_kfp);
+    *h.finalize().as_bytes()
+}
+
+/// Seal `priors` (fleet keys a rotation replaced, oldest first) under `current` for the fan-out that publishes `current`.
+pub fn past_seal(handle_proof: &[u8; 32], current: &[u8; 32], priors: &[[u8; 32]]) -> Result<Vec<PastKey>, String> {
+    use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305};
+    let mut out = Vec::with_capacity(priors.len());
+    for prior in priors {
+        let kfp = fleet_key_fingerprint(prior);
+        let ak = past_aead_key(handle_proof, current, &kfp);
+        let ct = XChaCha20Poly1305::new((&ak).into()).encrypt((&[0u8; 24]).into(), prior.as_slice()).map_err(|_| "fanout: past seal failed".to_string())?;
+        out.push(PastKey { kfp, ct });
+    }
+    Ok(out)
+}
+
+/// The past keys of a fan-out, opened with the fleet key it publishes, oldest first.
+/// An entry that does not open, or opens to a key its fingerprint does not name, is left out: the holder of the current key wrote it, so such an entry is damage, and the others still stand.
+pub fn past_open(handle_proof: &[u8; 32], current: &[u8; 32], past: &[PastKey]) -> Vec<[u8; 32]> {
+    use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305};
+    let mut out = Vec::with_capacity(past.len());
+    for p in past {
+        let ak = past_aead_key(handle_proof, current, &p.kfp);
+        let Ok(pt) = XChaCha20Poly1305::new((&ak).into()).decrypt((&[0u8; 24]).into(), p.ct.as_slice()) else { continue };
+        let Ok(k) = <[u8; 32]>::try_from(pt.as_slice()) else { continue };
+        if fleet_key_fingerprint(&k) == p.kfp {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// The past the next fan-out carries for `key`: what the fan-out before it carried, and every older key the publisher itself holds (`known`, oldest first; at a mint it ends in the key being replaced), sealed under `key`.
+/// The fan-out before opens under `key` at a grow (the key did not move) and under the replaced key at a mint, which is among `known`; one that opens under neither gives nothing, and `known` alone is carried.
+/// Past [`PAST_MOST`] the oldest are left behind.
+pub fn past_carry(handle_proof: &[u8; 32], before: Option<&Fanout>, known: &[[u8; 32]], key: &[u8; 32]) -> Result<Vec<PastKey>, String> {
+    let mut priors: Vec<[u8; 32]> = Vec::new();
+    if let Some(f) = before {
+        if let Some(opener) = core::iter::once(key).chain(known.iter()).find(|k| fleet_key_fingerprint(k) == f.kfp) {
+            priors = past_open(handle_proof, opener, &f.past);
+        }
+    }
+    for k in known {
+        if !priors.contains(k) {
+            priors.push(*k);
+        }
+    }
+    priors.retain(|k| k != key);
+    // WHY: the parser refuses a fan-out past PAST_MOST, so a publisher holding more keeps the newest; the slice starts in bounds because the length is past PAST_MOST here.
+    if priors.len() > PAST_MOST {
+        priors.drain(..priors.len() - PAST_MOST);
+    }
+    past_seal(handle_proof, key, &priors)
+}
+
+/// The past keys a fan-out blob carries, opened with the fleet key it publishes (oldest first); none from a blob that does not parse or publishes another key.
+pub fn past_of_blob(handle_proof: &[u8; 32], blob: &[u8], key: &[u8; 32]) -> Vec<[u8; 32]> {
+    match fanout_from_bytes_full(blob) {
+        Ok(f) if f.kfp == fleet_key_fingerprint(key) => past_open(handle_proof, key, &f.past),
+        _ => Vec::new(),
+    }
+}
+
+/// [`fanout_to_bytes_past`] with no past: the fan-out as every build before 2026-12-15 wrote it.
 pub fn fanout_to_bytes(revision: u64, kfp: &[u8; 32], rotator_ed: &[u8; 32], epoch_pub: &crate::pq::KeyBundle, wraps: &[FanoutWrap]) -> Vec<u8> {
+    fanout_to_bytes_past(revision, kfp, rotator_ed, epoch_pub, wraps, &[])
+}
+
+/// Serialize a fan-out (revision + kfp + rotator + epoch public bundle + wraps) for the always-online slot. Opaque per-wrap ciphertext, so a plain length-framed layout; the envelope on the wire stays VSF. `revision` sits at the same offset as every prior version's epoch, so the worker's version-agnostic monotonic guard reads it unchanged. The rotator's device pubkey is public (it is in the membership chain).
+/// The past follows the wraps as a trailer (`PST`, a count, then a fingerprint and a sealed key each) and is left off when empty: a build from before it reads the wraps and stops, so the version does not move and no flag day is needed.
+pub fn fanout_to_bytes_past(revision: u64, kfp: &[u8; 32], rotator_ed: &[u8; 32], epoch_pub: &crate::pq::KeyBundle, wraps: &[FanoutWrap], past: &[PastKey]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(FANOUT_MAGIC);
     out.push(FANOUT_VERSION);
@@ -179,6 +270,14 @@ pub fn fanout_to_bytes(revision: u64, kfp: &[u8; 32], rotator_ed: &[u8; 32], epo
         out.extend_from_slice(&(w.ct.len() as u32).to_be_bytes());
         out.extend_from_slice(&w.ct);
     }
+    if !past.is_empty() {
+        out.extend_from_slice(PAST_MAGIC);
+        out.extend_from_slice(&(past.len() as u32).to_be_bytes());
+        for p in past {
+            out.extend_from_slice(&p.kfp);
+            out.extend_from_slice(&p.ct);
+        }
+    }
     out
 }
 
@@ -194,6 +293,8 @@ pub struct Fanout {
     /// The epoch public bundle from the header — see [`crate::pq::epoch_bundle`]. A member re-derives it from the key it recovers and refuses a header that disagrees.
     pub epoch_pub: crate::pq::KeyBundle,
     pub wraps: Vec<FanoutWrap>,
+    /// The fleet keys a rotation replaced, each sealed under the current one, oldest first; empty from a build that carried none.
+    pub past: Vec<PastKey>,
 }
 
 /// [`fanout_from_bytes_full`] as the `(revision, kfp, rotator, wraps)` view every pre-v3 caller reads.
@@ -238,7 +339,23 @@ pub fn fanout_from_bytes_full(bytes: &[u8]) -> Result<Fanout, String> {
         let ct = take(&mut p, ct_len)?.to_vec();
         wraps.push(FanoutWrap { epk, commit, ct });
     }
-    Ok(Fanout { revision, kfp, rotator_ed, epoch_pub, wraps })
+    // The past trailer, when one follows; bytes that are not one are left unread, as every build before it left everything after the wraps.
+    let mut past = Vec::new();
+    // WHY/PROOF: `p <= bytes.len()` (see `take`), so the subtraction cannot underflow; the check keeps the peek inside the blob.
+    if bytes.len() - p >= 3 && &bytes[p..p + 3] == PAST_MAGIC {
+        take(&mut p, 3)?;
+        let n = u32::from_be_bytes(take(&mut p, 4)?.try_into().unwrap()) as usize;
+        if n > PAST_MOST {
+            return Err("fanout: implausible past count".into());
+        }
+        past.reserve(n);
+        for _ in 0..n {
+            let kfp: [u8; 32] = take(&mut p, 32)?.try_into().unwrap();
+            let ct = take(&mut p, PAST_CT_LEN)?.to_vec();
+            past.push(PastKey { kfp, ct });
+        }
+    }
+    Ok(Fanout { revision, kfp, rotator_ed, epoch_pub, wraps, past })
 }
 
 /// The shrink trigger (docs/fleet-key.md): a fan-out wrapping MORE iras than the desired set (fold minus locked) means a departed/locked member's wrap lingers — any surviving member mints, and the mint carries the fstate re-seal atomically.
@@ -299,6 +416,46 @@ mod tests {
         assert!(fanout_needs_grow(0, 1));
         // Equal-counts residue, stated: simultaneous depart+bind is invisible to a count check until the next shrink or grow heals it.
         assert!(!fanout_needs_rotation(2, 2));
+    }
+
+    #[test]
+    fn the_past_rides_a_grow_and_a_mint_and_opens_only_forward() {
+        let hp = [0x11u8; 32];
+        let (k0, k1, k2) = (new_fleet_key(), new_fleet_key(), new_fleet_key());
+        let blob = |key: &[u8; 32], past: &[PastKey]| fanout_to_bytes_past(1, &fleet_key_fingerprint(key), &[7u8; 32], &crate::pq::epoch_bundle(key).public(), &[], past);
+        // A fan-out with no past is byte for byte what the older writer made, and a parser reads none from it.
+        assert_eq!(blob(&k0, &[]), fanout_to_bytes(1, &fleet_key_fingerprint(&k0), &[7u8; 32], &crate::pq::epoch_bundle(&k0).public(), &[]));
+        let f0 = fanout_from_bytes_full(&blob(&k0, &[])).unwrap();
+        assert!(f0.past.is_empty());
+        // The mint that replaces k0 carries it; the mint that replaces k1 carries both, from the fan-out before and the one key the publisher holds.
+        let p1 = past_carry(&hp, Some(&f0), &[k0], &k1).unwrap();
+        let f1 = fanout_from_bytes_full(&blob(&k1, &p1)).unwrap();
+        assert_eq!(past_open(&hp, &k1, &f1.past), vec![k0]);
+        let p2 = past_carry(&hp, Some(&f1), &[k1], &k2).unwrap();
+        let f2 = fanout_from_bytes_full(&blob(&k2, &p2)).unwrap();
+        assert_eq!(past_open(&hp, &k2, &f2.past), vec![k0, k1]);
+        assert_eq!(past_of_blob(&hp, &blob(&k2, &p2), &k2), vec![k0, k1]);
+        // A grow by a device that holds nothing older carries the same past, the same bytes.
+        assert_eq!(past_carry(&hp, Some(&f2), &[], &k2).unwrap(), p2);
+        // A mint by a writer that names no replaced key cannot open the fan-out before, and carries nothing.
+        assert!(past_carry(&hp, Some(&f2), &[], &new_fleet_key()).unwrap().is_empty());
+        // One way only: the keys before open nothing of the newer fan-out, another fleet's proof opens nothing, and a flipped byte drops that entry alone.
+        assert!(past_open(&hp, &k1, &f2.past).is_empty());
+        assert!(past_open(&hp, &k0, &f2.past).is_empty());
+        assert!(past_open(&[0x22u8; 32], &k2, &f2.past).is_empty());
+        let mut bent = f2.past.clone();
+        bent[0].ct[0] ^= 1;
+        assert_eq!(past_open(&hp, &k2, &bent), vec![k1]);
+        // A truncated trailer and an implausible count are refused; bytes after the wraps that are no trailer are left unread.
+        let whole = blob(&k2, &p2);
+        assert!(fanout_from_bytes_full(&whole[..whole.len() - 1]).is_err());
+        let mut many = blob(&k2, &[]);
+        many.extend_from_slice(b"PST");
+        many.extend_from_slice(&((PAST_MOST as u32) + 1).to_be_bytes());
+        assert!(fanout_from_bytes_full(&many).is_err());
+        let mut odd = blob(&k2, &[]);
+        odd.extend_from_slice(b"xyzw");
+        assert!(fanout_from_bytes_full(&odd).unwrap().past.is_empty());
     }
 
     #[test]

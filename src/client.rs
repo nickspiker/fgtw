@@ -4,7 +4,7 @@
 //! ALL the protocol logic lives here (request framing, the `error`-frame reason rules, freshness + signature checks) — the app supplies only the raw HTTP and the roster AEAD, via [`FgtwTransport`] and [`FleetSealer`].
 //! So photon rides its warm-TLS connection pool and its own error-message UX, the calendar can use a different HTTP client, and this crate stays reqwest-free.
 
-use crate::fanout::{fanout_open, fanout_seal, fanout_to_bytes, new_fleet_key, FanoutWrap};
+use crate::fanout::{fanout_open, fanout_seal, new_fleet_key, FanoutWrap};
 use crate::fleet::{
     try_et_to_osc, Adoption, BindRequest, MembershipBlob, SuccessorRecord, BINDREQ_FRESH_OSC,
 };
@@ -861,21 +861,29 @@ pub fn bindreq_list<T: FgtwTransport>(
 
 // ── Fan-out transport + rotation ──
 
+/// [`post_fanout_past`] with no past.
+pub fn post_fanout<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32], device_key: &impl crate::pq::FleetSigner, revision: u64, fleet_key: &[u8; 32], wraps: &[FanoutWrap]) -> Result<(), String> {
+    post_fanout_past(t, handle_proof, device_key, revision, fleet_key, wraps, &[])
+}
+
 /// Publish a fan-out to the always-online slot. Device-signed envelope (ke/ge) so FGTW checks the writer against the folded fleet chain; the revision inside the blob drives the worker's monotonic guard.
-pub fn post_fanout<T: FgtwTransport>(
+/// `past` is the fleet keys before this one, sealed under it ([`crate::fanout::past_carry`]).
+#[allow(clippy::too_many_arguments)]
+pub fn post_fanout_past<T: FgtwTransport>(
     t: &T,
     handle_proof: &[u8; 32],
     device_key: &impl crate::pq::FleetSigner,
     revision: u64,
     fleet_key: &[u8; 32],
     wraps: &[FanoutWrap],
+    past: &[crate::fanout::PastKey],
 ) -> Result<(), String> {
     // The publisher holds the key (a mint just made it, a grow proved it against the stored fingerprint), so both header fields derive here: the fingerprint, and the epoch public bundle a stateless verifier will check membership proofs against.
     let kfp = crate::fanout::fleet_key_fingerprint(fleet_key);
     let epoch_pub = crate::pq::epoch_bundle(fleet_key).public();
     let mut section = vsf::VsfSection::new("fanout_put");
     section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
-    section.add_field("bl", VsfType::ge(fanout_to_bytes(revision, &kfp, &device_key.keypair().public.to_bytes(), &epoch_pub, wraps)));
+    section.add_field("bl", VsfType::ge(crate::fanout::fanout_to_bytes_past(revision, &kfp, &device_key.keypair().public.to_bytes(), &epoch_pub, wraps, past)));
     let unsigned = vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::now_oscillations())
         .signed_only_eggs(VsfType::ke(device_key.keypair().public.to_bytes().to_vec()), &crate::pq::reserve_eggs(crate::pq::envelope_mask(device_key)))
@@ -1011,15 +1019,27 @@ pub fn mint_fleet_key<T: FgtwTransport>(
     members: &[[u8; 32]],
     identity_seed: &[u8; 32],
 ) -> Result<(u64, [u8; 32]), String> {
+    mint_fleet_key_known(t, handle_proof, device_key, members, identity_seed, &[])
+}
+
+/// [`mint_fleet_key`] carrying the past: `known` is every fleet key the minter holds, oldest first and ending in the one this mint replaces, so the new fan-out carries them sealed under the new key ([`crate::fanout::past_carry`]). With none named the past is dropped.
+pub fn mint_fleet_key_known<T: FgtwTransport>(
+    t: &T,
+    handle_proof: &[u8; 32],
+    device_key: &impl crate::pq::FleetSigner,
+    members: &[[u8; 32]],
+    identity_seed: &[u8; 32],
+    known: &[[u8; 32]],
+) -> Result<(u64, [u8; 32]), String> {
     // Read the stored revision from the RAW blob: a pre-v2 body is unparseable, but its revision sits at the same offset, and stepping past it is the only way a v2 publish survives the worker's monotonic guard (proposing revision 1 over a live register is refused as stale forever — the flag-day deadlock observed 2026-08-01).
-    let current = fetch_fanout_blob(t, handle_proof)
-        .unwrap_or(None)
-        .and_then(|b| crate::fanout::fanout_blob_epoch(&b))
-        .unwrap_or(0);
+    let before = fetch_fanout_blob(t, handle_proof).unwrap_or(None);
+    let current = before.as_deref().and_then(crate::fanout::fanout_blob_epoch).unwrap_or(0);
     let revision = current + 1;
     let key = new_fleet_key();
     let wraps = fanout_seal(handle_proof, &key, members, identity_seed)?;
-    post_fanout(t, handle_proof, device_key, revision, &key, &wraps)?;
+    let before = before.as_deref().and_then(|b| crate::fanout::fanout_from_bytes_full(b).ok());
+    let past = crate::fanout::past_carry(handle_proof, before.as_ref(), known, &key)?;
+    post_fanout_past(t, handle_proof, device_key, revision, &key, &wraps, &past)?;
     Ok((revision, key))
 }
 
@@ -1033,16 +1053,30 @@ pub fn grow_fleet_wraps<T: FgtwTransport>(
     members: &[[u8; 32]],
     identity_seed: &[u8; 32],
 ) -> Result<u64, String> {
-    let (revision, kfp, _rotator, _wraps) = match fetch_fanout(t, handle_proof)? {
+    grow_fleet_wraps_known(t, handle_proof, device_key, held_key, members, identity_seed, &[])
+}
+
+/// [`grow_fleet_wraps`] adding to the past: the fan-out being grown keeps the past it carries, and `known` (older fleet keys the grower holds, oldest first) joins it.
+pub fn grow_fleet_wraps_known<T: FgtwTransport>(
+    t: &T,
+    handle_proof: &[u8; 32],
+    device_key: &impl crate::pq::FleetSigner,
+    held_key: &[u8; 32],
+    members: &[[u8; 32]],
+    identity_seed: &[u8; 32],
+    known: &[[u8; 32]],
+) -> Result<u64, String> {
+    let before = match fetch_fanout_full(t, handle_proof)? {
         Some(f) => f,
         None => return Err("fanout: nothing to grow (no fan-out published)".into()),
     };
-    if crate::fanout::fleet_key_fingerprint(held_key) != kfp {
+    if crate::fanout::fleet_key_fingerprint(held_key) != before.kfp {
         return Err("fanout: held key is not the published key — grow refused (mint owns key changes)".into());
     }
     let wraps = fanout_seal(handle_proof, held_key, members, identity_seed)?;
-    post_fanout(t, handle_proof, device_key, revision + 1, held_key, &wraps)?;
-    Ok(revision + 1)
+    let past = crate::fanout::past_carry(handle_proof, Some(&before), known, held_key)?;
+    post_fanout_past(t, handle_proof, device_key, before.revision + 1, held_key, &wraps, &past)?;
+    Ok(before.revision + 1)
 }
 
 /// Recover the current fleet key from the always-online fan-out with this device's ira keypair + the identity seed alone (no live sibling, no ceremony). None if this device has no wrap (locked, departed, freshly-bound awaiting its sponsor's grow) or no fan-out exists yet.

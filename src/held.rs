@@ -237,6 +237,8 @@ impl HeldFanouts {
 pub trait FanoutHold {
     fn held_revision(&self, handle_proof: &[u8; 32]) -> u64;
     fn hold_fanout(&self, handle_proof: &[u8; 32], revision: u64, blob: &[u8]);
+    /// The held blob itself: a publish reads the past it carries.
+    fn held_blob(&self, handle_proof: &[u8; 32]) -> Option<Vec<u8>>;
 }
 
 impl FanoutHold for core::cell::RefCell<HeldFanouts> {
@@ -245,6 +247,9 @@ impl FanoutHold for core::cell::RefCell<HeldFanouts> {
     }
     fn hold_fanout(&self, handle_proof: &[u8; 32], revision: u64, blob: &[u8]) {
         self.borrow_mut().hold(handle_proof, revision, blob)
+    }
+    fn held_blob(&self, handle_proof: &[u8; 32]) -> Option<Vec<u8>> {
+        self.borrow().blob(handle_proof).map(|b| b.to_vec())
     }
 }
 
@@ -258,6 +263,18 @@ impl FanoutHold for std::sync::Mutex<HeldFanouts> {
             h.hold(handle_proof, revision, blob)
         }
     }
+    fn held_blob(&self, handle_proof: &[u8; 32]) -> Option<Vec<u8>> {
+        self.lock().ok().and_then(|h| h.blob(handle_proof).map(|b| b.to_vec()))
+    }
+}
+
+/// The fan-out a publish follows, for the past it carries: the seed's when it answered and is no older than the held one, else the held one.
+fn fanout_before(fh: &impl FanoutHold, handle_proof: &[u8; 32], seed: Option<crate::fanout::Fanout>) -> Option<crate::fanout::Fanout> {
+    let held = fh.held_blob(handle_proof).and_then(|b| crate::fanout::fanout_from_bytes_full(&b).ok());
+    match (seed, held) {
+        (Some(s), Some(h)) => Some(if h.revision > s.revision { h } else { s }),
+        (s, h) => s.or(h),
+    }
 }
 
 /// GROW the fan-out HELD-FIRST: seal the current key to `members` at the next revision (the seed's revision + 1 when it answers, else the held one + 1), hold the blob, mirror it to the seed as a best effort, and return (revision, blob) for the caller to hand to the newcomer and the siblings as a `fanout_resp`. Never a mint. A seed that holds a DIFFERENT key fingerprint is a rotation this device missed: the grow is refused, since sealing a stale key to the newcomer would hand it a dead key.
@@ -270,12 +287,30 @@ pub fn fanout_grow_held<T: FgtwTransport>(
     members: &[[u8; 32]],
     identity_seed: &[u8; 32],
 ) -> Result<(u64, Vec<u8>), String> {
+    fanout_grow_held_known(t, fh, handle_proof, signer, held_key, members, identity_seed, &[])
+}
+
+/// [`fanout_grow_held`] adding to the past: the fan-out being grown keeps the past it carries, and `known` (older fleet keys the grower holds, oldest first) joins it.
+#[allow(clippy::too_many_arguments)]
+pub fn fanout_grow_held_known<T: FgtwTransport>(
+    t: &T,
+    fh: &impl FanoutHold,
+    handle_proof: &[u8; 32],
+    signer: &impl crate::pq::FleetSigner,
+    held_key: &[u8; 32],
+    members: &[[u8; 32]],
+    identity_seed: &[u8; 32],
+    known: &[[u8; 32]],
+) -> Result<(u64, Vec<u8>), String> {
     let kfp = crate::fanout::fleet_key_fingerprint(held_key);
-    let seed = match client::fetch_fanout(t, handle_proof) {
-        Ok(Some((revision, seed_kfp, _, _))) => {
-            if seed_kfp != kfp {
+    let mut seed_fanout = None;
+    let seed = match client::fetch_fanout_full(t, handle_proof) {
+        Ok(Some(f)) => {
+            if f.kfp != kfp {
                 return Err("fanout: held key is not the published key — grow refused (a rotation this device missed)".into());
             }
+            let revision = f.revision;
+            seed_fanout = Some(f);
             Some(revision)
         }
         Ok(None) => None,
@@ -287,11 +322,12 @@ pub fn fanout_grow_held<T: FgtwTransport>(
     // WHY the max: the next revision must pass both the seed's monotonic guard and every holder's, so it steps past the higher of the two.
     let revision = seed.unwrap_or(0).max(fh.held_revision(handle_proof)) + 1;
     let wraps = crate::fanout::fanout_seal(handle_proof, held_key, members, identity_seed)?;
+    let past = crate::fanout::past_carry(handle_proof, fanout_before(fh, handle_proof, seed_fanout).as_ref(), known, held_key)?;
     let me = signer.keypair().public.to_bytes();
     let epoch_pub = crate::pq::epoch_bundle(held_key).public();
-    let blob = crate::fanout::fanout_to_bytes(revision, &kfp, &me, &epoch_pub, &wraps);
+    let blob = crate::fanout::fanout_to_bytes_past(revision, &kfp, &me, &epoch_pub, &wraps, &past);
     fh.hold_fanout(handle_proof, revision, &blob);
-    match client::post_fanout(t, handle_proof, signer, revision, held_key, &wraps) {
+    match client::post_fanout_past(t, handle_proof, signer, revision, held_key, &wraps, &past) {
         Ok(()) => crate::log(&format!("FANOUT: grew to revision {} ({} ira(s) wrapped) — held and mirrored to the seed", revision, members.len())),
         Err(e) => crate::log(&format!("FANOUT: grew to revision {} ({} ira(s) wrapped) — held; the seed mirror failed ({}), the fan-out reaches the fleet over the mesh", revision, members.len(), e)),
     }
@@ -308,9 +344,26 @@ pub fn fanout_mint_held<T: FgtwTransport>(
     members: &[[u8; 32]],
     identity_seed: &[u8; 32],
 ) -> Result<(u64, [u8; 32], Vec<u8>), String> {
+    fanout_mint_held_known(t, fh, handle_proof, signer, members, identity_seed, &[])
+}
+
+/// [`fanout_mint_held`] carrying the past: `known` is every fleet key the minter holds, oldest first and ending in the one this mint replaces, so the new fan-out carries them sealed under the new key ([`crate::fanout::past_carry`]). With none named the past is dropped.
+pub fn fanout_mint_held_known<T: FgtwTransport>(
+    t: &T,
+    fh: &impl FanoutHold,
+    handle_proof: &[u8; 32],
+    signer: &impl crate::pq::FleetSigner,
+    members: &[[u8; 32]],
+    identity_seed: &[u8; 32],
+    known: &[[u8; 32]],
+) -> Result<(u64, [u8; 32], Vec<u8>), String> {
+    let mut seed_fanout = None;
     // The seed's revision from the RAW blob, so a pre-v2 body still counts (client::mint_fleet_key's rule).
     let seed = match client::fetch_fanout_blob(t, handle_proof) {
-        Ok(Some(b)) => crate::fanout::fanout_blob_epoch(&b).unwrap_or(0),
+        Ok(Some(b)) => {
+            seed_fanout = crate::fanout::fanout_from_bytes_full(&b).ok();
+            crate::fanout::fanout_blob_epoch(&b).unwrap_or(0)
+        }
         Ok(None) => 0,
         Err(e) => {
             crate::log(&format!("FANOUT: seed unreachable for the mint ({}) — minting from the held revision", e));
@@ -321,11 +374,12 @@ pub fn fanout_mint_held<T: FgtwTransport>(
     let revision = seed.max(fh.held_revision(handle_proof)) + 1;
     let key = crate::fanout::new_fleet_key();
     let wraps = crate::fanout::fanout_seal(handle_proof, &key, members, identity_seed)?;
+    let past = crate::fanout::past_carry(handle_proof, fanout_before(fh, handle_proof, seed_fanout).as_ref(), known, &key)?;
     let kfp = crate::fanout::fleet_key_fingerprint(&key);
     let me = signer.keypair().public.to_bytes();
     let epoch_pub = crate::pq::epoch_bundle(&key).public();
-    let blob = crate::fanout::fanout_to_bytes(revision, &kfp, &me, &epoch_pub, &wraps);
-    match client::post_fanout(t, handle_proof, signer, revision, &key, &wraps) {
+    let blob = crate::fanout::fanout_to_bytes_past(revision, &kfp, &me, &epoch_pub, &wraps, &past);
+    match client::post_fanout_past(t, handle_proof, signer, revision, &key, &wraps, &past) {
         Ok(()) => crate::log(&format!("FANOUT: minted revision {} ({} ira(s) wrapped) — held and mirrored to the seed", revision, members.len())),
         Err(e) if e.contains("stale") => return Err(format!("fanout: mint lost the race, the seed holds a newer revision ({e})")),
         Err(e) => crate::log(&format!("FANOUT: minted revision {} ({} ira(s) wrapped) — held; the seed mirror failed ({}), the fan-out reaches the fleet over the mesh", revision, members.len(), e)),
