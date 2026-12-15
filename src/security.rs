@@ -406,20 +406,32 @@ pub fn reinstate<T: crate::client::FgtwTransport>(t: &T, signer: &impl crate::pq
 /// The approving device's half of a departure ([`UnbindStep::Rotate`]): once the consented Remove is published, a fresh fleet key wrapped to the live members alone (the chain fetched again, so it is the fold after the Remove), as after a revoke. Returns (revision, key); the caller seals its state again under the key (Photon: the fstate slot; ferros: the identity space and the person key fact).
 #[cfg(feature = "protocol")]
 pub fn rotate_after_departure<T: crate::client::FgtwTransport>(t: &T, signer: &impl crate::pq::FleetSigner, handle_proof: &Key, leaver: &Key, identity_seed: &Key) -> Result<(u64, Key), alloc::string::String> {
+    rotate_after_departure_known(t, signer, handle_proof, leaver, identity_seed, &[])
+}
+
+/// [`rotate_after_departure`] carrying the past ([`rotate_known`]).
+#[cfg(feature = "protocol")]
+pub fn rotate_after_departure_known<T: crate::client::FgtwTransport>(t: &T, signer: &impl crate::pq::FleetSigner, handle_proof: &Key, leaver: &Key, identity_seed: &Key, known: &[Key]) -> Result<(u64, Key), alloc::string::String> {
     let live = live_now(t, handle_proof)?;
     if live.contains(leaver) {
         return Err("the device is still a member: the Remove did not land".into());
     }
-    rotate(t, signer, handle_proof, &live, identity_seed)
+    rotate_known(t, signer, handle_proof, &live, identity_seed, known)
 }
 
 /// The fresh fleet key after a revoke, wrapped to `live` alone and published (`client::mint_fleet_key`): the revoked device has no wrap, so it opens nothing sealed from now on. Returns (revision, key). The caller seals its state again under the key (Photon: the fstate slot; ferros: the identity space and the person key fact).
 #[cfg(feature = "protocol")]
 pub fn rotate<T: crate::client::FgtwTransport>(t: &T, signer: &impl crate::pq::FleetSigner, handle_proof: &Key, live: &[Key], identity_seed: &Key) -> Result<(u64, Key), alloc::string::String> {
+    rotate_known(t, signer, handle_proof, live, identity_seed, &[])
+}
+
+/// [`rotate`] carrying the past: `known` is every fleet key the rotating device holds, oldest first and ending in the one being replaced, so the new fan-out carries them sealed under the fresh key (`fanout::past_carry`); the revoked device has no wrap of the fresh key and reads none of it.
+#[cfg(feature = "protocol")]
+pub fn rotate_known<T: crate::client::FgtwTransport>(t: &T, signer: &impl crate::pq::FleetSigner, handle_proof: &Key, live: &[Key], identity_seed: &Key, known: &[Key]) -> Result<(u64, Key), alloc::string::String> {
     if live.is_empty() {
         return Err("no live member to wrap a fleet key to".into());
     }
-    crate::client::mint_fleet_key(t, handle_proof, signer, live, identity_seed)
+    crate::client::mint_fleet_key_known(t, handle_proof, signer, live, identity_seed, known)
 }
 
 #[cfg(feature = "protocol")]
