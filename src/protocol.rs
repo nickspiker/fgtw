@@ -116,8 +116,9 @@ pub fn bind_req(req: &BindRequest, handle_proof: &[u8; 32], signer: &(impl Fleet
     if let Some(b) = &req.bundle {
         section.add_field("kb", VsfType::ge(b.to_bytes()));
     }
+    // By its type marker: a ferros anchor is a key, a plate a hash (fleet::Anchor).
     if let Some(p) = &req.plate {
-        section.add_field("pl", VsfType::hb(p.to_vec()));
+        section.add_field("pl", if req.plate_kind == crate::fleet::plate::FERROS { VsfType::ke(p.to_vec()) } else { VsfType::hb(p.to_vec()) });
     }
     if req.plate_kind != crate::fleet::plate::UNSTATED {
         section.add_field("pk", VsfType::u(req.plate_kind as usize, false));
@@ -152,16 +153,19 @@ pub fn parse_bind_req(bytes: &[u8]) -> Result<([u8; 32], BindRequest, [u8; 32]),
         Some(VsfType::hb(h)) if h.len() == 32 => h.as_slice().try_into().map_err(|_| "bind_req nh")?,
         _ => [0u8; 32],
     };
-    let plate: Option<[u8; 32]> = match first("pl") {
-        Some(VsfType::hb(p)) if p.len() == 32 => Some(p.as_slice().try_into().map_err(|_| "bind_req pl")?),
-        _ => None,
-    };
     let plate_kind = match first("pk") {
         Some(v) => {
             use vsf::schema::FromVsfType;
             u8::from_vsf_type(v).map_err(|_| "bind_req pk")?
         }
         None => crate::fleet::plate::UNSTATED,
+    };
+    // A plate is a hash, a ferros anchor a key, and each only under its own kind: the marker and the kind must agree.
+    let plate: Option<[u8; 32]> = match first("pl") {
+        Some(VsfType::hb(p)) if p.len() == 32 && plate_kind != crate::fleet::plate::FERROS => Some(p.as_slice().try_into().map_err(|_| "bind_req pl")?),
+        Some(VsfType::ke(p)) if p.len() == 32 && plate_kind == crate::fleet::plate::FERROS => Some(p.as_slice().try_into().map_err(|_| "bind_req pl")?),
+        Some(_) => return Err("bind_req: the anchor's type and its kind do not agree".into()),
+        None => None,
     };
     Ok((hp, BindRequest { device_pubkey, t, device_sig, bundle, identity_sig, plate, plate_kind, nfc_hash }, sender))
 }

@@ -668,7 +668,7 @@ pub fn bindreq_put_plated<T: FgtwTransport>(
     }
     // The joiner's plate and its kind, covered by both signatures above (see fleet::FleetOp::plate).
     if let Some(p) = &plate {
-        section.add_field("pl", VsfType::hb(p.to_vec()));
+        section.add_field("pl", if plate_kind == crate::fleet::plate::FERROS { VsfType::ke(p.to_vec()) } else { VsfType::hb(p.to_vec()) });
     }
     if plate_kind != crate::fleet::plate::UNSTATED {
         section.add_field("pk", VsfType::u(plate_kind as usize, false));
@@ -818,6 +818,8 @@ pub fn bindreq_list<T: FgtwTransport>(
         let mut plate: Option<[u8; 32]> = None;
         let mut plate_kind = crate::fleet::plate::UNSTATED;
         let mut malformed = false;
+        // Whether the anchor came as a key (a ferros device's) or a hash (a plate): checked against the kind after the tail is read.
+        let mut anchor_is_key = false;
         for extra in v.iter().skip(5) {
             match extra {
                 VsfType::ge(b) => match crate::pq::KeyBundle::from_bytes(b) {
@@ -825,6 +827,10 @@ pub fn bindreq_list<T: FgtwTransport>(
                     Err(_) => malformed = true,
                 },
                 VsfType::hb(p) if p.len() == 32 => plate = Some(p.as_slice().try_into().unwrap()),
+                VsfType::ke(p) if p.len() == 32 => {
+                    plate = Some(p.as_slice().try_into().unwrap());
+                    anchor_is_key = true;
+                }
                 // WHY/PROOF: a wire usize; `as u8` truncated it (security audit FGTW-08), so out of range is a malformed request.
                 VsfType::u(k, false) => match u8::try_from(*k) {
                     Ok(k) => plate_kind = k,
@@ -832,6 +838,9 @@ pub fn bindreq_list<T: FgtwTransport>(
                 },
                 _ => {}
             }
+        }
+        if plate.is_some() && anchor_is_key != (plate_kind == crate::fleet::plate::FERROS) {
+            malformed = true;
         }
         if malformed {
             continue;

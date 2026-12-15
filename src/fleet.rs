@@ -171,6 +171,10 @@ pub mod plate {
     pub const TPM_EK: u8 = 4;
     /// PIPE: the chip answers a challenge a verifier can check came from real silicon.
     pub const PIPE: u8 = 5;
+    /// A Mac's hardware UUID, hashed: set at the factory, it outlives a reinstall and an erase, and any local code (or a virtual machine) can state one.
+    pub const MAC: u8 = 6;
+    /// A ferros device: not a plate at all but the public half of a key its kernel derives from the die's own secret ([`super::Anchor::Ferros`]). Private in origin as papers are, unchanging as a plate is.
+    pub const FERROS: u8 = 7;
 
     /// The assurance LEVEL a kind states, by what an attacker needs to become the device: 0 any local code or a disk image, 1 any local code, 2 root or the app's signing key, 3 the box itself, 4 the chip itself with a verifier able to tell. `None` for an unstated kind.
     /// Levels 0 to 4 are the device's own statement; only a proof carried beside a PIPE plate makes level 4 more than a statement, and nothing a stated level unlocks may exceed what a proven one would.
@@ -181,13 +185,63 @@ pub mod plate {
             WIDEVINE => Some(2),
             TPM_EK => Some(3),
             PIPE => Some(4),
+            MAC => Some(1),
+            // One below a TPM until PIPE (the owner, 2026-12-14: a ferros flashed with a changed image could export the die's secret); his to correct.
+            FERROS => Some(2),
             _ => None,
         }
     }
 
     /// A kind this build knows; an op stating another is malformed, not a higher level.
     pub fn known(kind: u8) -> bool {
-        kind <= PIPE
+        kind <= FERROS
+    }
+
+    /// Whether a device stating `kind` with the 32 bytes that go with it is bound to its hardware so that reinstalling or resetting the software cannot produce a fresh one (the owner's rule, 2026-12-14, photon docs/identity-anchor.md): what an identity is minted from and must keep one of.
+    /// A file's id resets with a reinstall, and a statement with no bytes names nothing.
+    pub fn anchors(kind: u8) -> bool {
+        matches!(kind, WIDEVINE | TPM_EK | PIPE | MAC | FERROS)
+    }
+}
+
+/// What binds a device to its hardware, as the device states it: the typed form of a chain's plate and kind (the owner, 2026-12-14: "the Rust variants, not user settings"; a ferros device "needs to be a distinct Rust type").
+/// The device's own word, taken as given for now; a proven anchor is a later kind, not another type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// Nothing a reinstall cannot renew: a PC with no TPM, a device that stated nothing, an op from before anchors.
+    None,
+    /// A public name the hardware carries, and what it comes from ([`plate`]: Widevine, a TPM's endorsement key, a Mac's hardware UUID, PIPE).
+    Plate { plate: [u8; 32], source: u8 },
+    /// A ferros device: the public half of the key its kernel derives from the die's secret, used for nothing else.
+    Ferros { key: [u8; 32] },
+}
+
+impl Anchor {
+    /// The anchor a chain's `(plate, kind)` pair states. A kind that anchors with no bytes beside it, or bytes under a kind that does not, is no anchor.
+    pub fn of(bytes: Option<[u8; 32]>, kind: u8) -> Anchor {
+        match bytes {
+            Some(key) if kind == plate::FERROS => Anchor::Ferros { key },
+            Some(p) if plate::anchors(kind) => Anchor::Plate { plate: p, source: kind },
+            _ => Anchor::None,
+        }
+    }
+
+    /// The `(plate, kind)` pair a chain op carries for this anchor.
+    pub fn parts(&self) -> (Option<[u8; 32]>, u8) {
+        match *self {
+            Anchor::None => (None, plate::UNSTATED),
+            Anchor::Plate { plate, source } => (Some(plate), source),
+            Anchor::Ferros { key } => (Some(key), plate::FERROS),
+        }
+    }
+
+    /// The 32 bytes one identity alone may hold: the plate, or the ferros key. None for no anchor.
+    pub fn name(&self) -> Option<[u8; 32]> {
+        self.parts().0
+    }
+
+    pub fn is_some(&self) -> bool {
+        !matches!(self, Anchor::None)
     }
 }
 
@@ -923,6 +977,24 @@ impl MembershipBlob {
         self.fold_inner().map(|f| {
             f.plates.into_iter().filter(|(d, _)| f.locked.contains(d)).map(|(_, p)| p).collect()
         })
+    }
+
+    /// The anchor `device` last stated ([`Anchor`]), current member or not; `Anchor::None` if it stated none or the chain does not fold.
+    pub fn anchor_of(&self, device: &[u8; 32]) -> Anchor {
+        Anchor::of(self.declared_plate(device), self.declared_plate_kind(device))
+    }
+
+    /// Whether a current member that the chain has not locked out is anchored: what an identity must keep one of (photon docs/identity-anchor.md, rule 0). False when the chain does not fold.
+    pub fn holds_anchor(&self) -> bool {
+        self.holds_anchor_without(None)
+    }
+
+    /// [`holds_anchor`](Self::holds_anchor) as it would read with `leaving` gone: what a removal or a departure is checked against, so the last anchor is never the one removed.
+    pub fn holds_anchor_without(&self, leaving: Option<&[u8; 32]>) -> bool {
+        let (Ok(members), Ok(locked)) = (self.fold(), self.all_locked()) else {
+            return false;
+        };
+        members.iter().any(|d| Some(d) != leaving && !locked.contains(d) && self.anchor_of(d).is_some())
     }
 
     /// What `device` last said its plate names ([`plate`] constants), `plate::UNSTATED` if it never said or the chain does not fold. A statement, read for display and for a reader's own policy; never a proof.
@@ -1665,7 +1737,8 @@ fn op_field_values(op: &FleetOp) -> Vec<VsfType> {
             values.push(VsfType::u(op.plate_kind as usize, false));
         }
         if let Some(plate) = op.plate {
-            values.push(VsfType::hb(plate.to_vec()));
+            // By its type marker, never its place: a ferros anchor is a key and rides as one, a plate is a hash.
+            values.push(if op.plate_kind == plate::FERROS { VsfType::ke(plate.to_vec()) } else { VsfType::hb(plate.to_vec()) });
         }
     }
     for egg in &op.sigs {
@@ -1789,12 +1862,26 @@ fn parse_op(all: &[VsfType]) -> Result<FleetOp, String> {
     // The plate, an `hb` on the kinds that carry one. Refused outright under a version that does not sign it: nothing else did.
     let mut plate = None;
     if plate_kind_op(kind) {
-        if let Some(v @ VsfType::hb(_)) = values.get(i) {
-            if !version.plated() {
-                return Err("fleet op: a plate under a version that does not sign it".into());
+        // A plate is a hash (`hb`); a ferros anchor is a key (`ke`) and nothing else under that kind is. The egg tail after it starts with a scheme number, so neither marker is mistaken for it.
+        match values.get(i) {
+            Some(v @ VsfType::hb(_)) => {
+                if !version.plated() {
+                    return Err("fleet op: a plate under a version that does not sign it".into());
+                }
+                if plate_kind == plate::FERROS {
+                    return Err("fleet op: a ferros anchor that is not a key".into());
+                }
+                plate = Some(take_hb32(v, "plate")?);
+                i += 1;
             }
-            plate = Some(take_hb32(v, "plate")?);
-            i += 1;
+            Some(v @ VsfType::ke(_)) => {
+                if !version.plated() || plate_kind != plate::FERROS {
+                    return Err("fleet op: a key where a plate goes, under a kind that is not a ferros device's".into());
+                }
+                plate = Some(take_ke32(v, "ferros anchor")?);
+                i += 1;
+            }
+            _ => {}
         }
     }
 
@@ -2460,6 +2547,34 @@ mod tests {
         assert_eq!(blob.fold(), Err(FoldError::DeclareNotSelfSigned { index: 2 }));
     }
 
+    /// The anchor is a typed choice over the chain's plate and kind (the owner, 2026-12-14): a ferros device's is a key and rides the wire as one, a plate is a hash, and what resets with a reinstall is no anchor.
+    #[test]
+    fn anchors_are_typed_and_a_ferros_key_rides_as_a_key() {
+        let a = crate::pq::SigningBundle::derive(b"ferros device");
+        let key = [0x7Eu8; 32];
+        let blob = MembershipBlob::genesis_v2_plated(&a, HP, &SEED, 100, Some(key), plate::FERROS);
+        assert!(blob.fold().is_ok());
+        let me = a.keypair().public.to_bytes();
+        assert_eq!(blob.anchor_of(&me), Anchor::Ferros { key });
+        assert!(blob.holds_anchor());
+        let back = MembershipBlob::from_vsf_bytes(&blob.to_vsf_bytes().unwrap()).unwrap();
+        assert_eq!(back.anchor_of(&me), Anchor::Ferros { key }, "the key survives the wire under its own marker");
+        // The typed pairs: a plate under each source that anchors, nothing for a file's id or bytes with no kind.
+        assert_eq!(Anchor::of(Some([1; 32]), plate::WIDEVINE), Anchor::Plate { plate: [1; 32], source: plate::WIDEVINE });
+        assert_eq!(Anchor::of(Some([1; 32]), plate::MAC), Anchor::Plate { plate: [1; 32], source: plate::MAC });
+        assert_eq!(Anchor::of(Some([1; 32]), plate::FILE), Anchor::None);
+        assert_eq!(Anchor::of(None, plate::TPM_EK), Anchor::None);
+        assert_eq!(Anchor::of(Some([1; 32]), plate::UNSTATED), Anchor::None);
+        for an in [Anchor::None, Anchor::Plate { plate: [2; 32], source: plate::TPM_EK }, Anchor::Ferros { key: [3; 32] }] {
+            let (bytes, kind) = an.parts();
+            assert_eq!(Anchor::of(bytes, kind), an);
+        }
+        // A founder with no anchor founds a chain that holds none: the root's rule refuses it, the fold does not.
+        let bare = MembershipBlob::genesis_v2(&a, HP, &SEED, 100);
+        assert!(bare.fold().is_ok() && !bare.holds_anchor());
+        assert_eq!(bare.anchor_of(&me), Anchor::None);
+    }
+
     /// A device's plate rides genesis, add and declare under v3, folds to `declared_plate` and `locked_plates`, survives the wire, cannot be put on an Add by the sponsor, and is refused anywhere a signature does not cover it.
     #[test]
     fn plates_fold_lock_and_round_trip() {
@@ -2478,7 +2593,7 @@ mod tests {
         assert_eq!(plate::level(blob.declared_plate_kind(&bpk)), Some(2));
         // A kind the chain does not know, or one under a version that does not sign it, is malformed.
         let mut odd = blob.clone();
-        odd.ops[1].plate_kind = plate::PIPE + 1;
+        odd.ops[1].plate_kind = plate::FERROS + 1;
         let msg = odd.ops[1].signing_bytes();
         odd.ops[1].sigs = a.eggs(&msg, scheme::MASK_BASE);
         assert_eq!(odd.fold(), Err(FoldError::StrayPlateKind { index: 1 }));
