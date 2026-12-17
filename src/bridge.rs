@@ -818,6 +818,207 @@ pub fn where_read_answer(bytes: &[u8], asked: &[u8; 32]) -> Result<WhereReply, S
     Ok(WhereReply::Found { set: crate::client::DeviceSet { device: *asked, published: rec.epoch(), addrs }, hint })
 }
 
+// ── Root for one command (the host's root helper) ──
+
+/// An operator's signed word that one command may run as root on one host.
+pub const ROOT: &str = "bridge_root";
+
+/// How long a root grant is good for by the host's clock, either side of its stamp: 2^8 seconds, the time one command row has to reach its last `sudo`, and the most two fleet clocks may differ.
+pub const ROOT_WINDOW_OSC: i64 = (1 << 8) * vsf::OSCILLATIONS_PER_SECOND as i64;
+
+/// The bytes the operator signs: the fleet's generation, both device keys, the command and the time. A grant is useless at another host, in another fleet, for another command, and once its window has passed.
+fn root_digest(generation: &[u8; 32], operator: &[u8; 32], host: &[u8; 32], command: &[u8; 32], time: i64) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("fgtw bridge root grant v0");
+    h.update(generation);
+    h.update(operator);
+    h.update(host);
+    h.update(command);
+    h.update(&time.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// The identity of a command's text, as a root grant names it.
+pub fn root_command(text: &[u8]) -> [u8; 32] {
+    *blake3::Hasher::new_derive_key("fgtw bridge root command v0").update(text).finalize().as_bytes()
+}
+
+/// THE OPERATOR GRANTS ROOT for one command at one host: its device's signature, with every egg the chain declares for it, over the fleet, the host, the command and the time.
+pub fn root_grant(signer: &impl FleetSigner, chain: &MembershipBlob, host: &[u8; 32], command: &[u8; 32], time: i64) -> Result<Vec<u8>, Refusal> {
+    let generation = chain.genesis_hash().ok_or(Refusal::Chain)?;
+    let me = signer.keypair().public.to_bytes();
+    let eggs = signer.eggs(&root_digest(&generation, &me, host, command, time), chain.declared_mask(&me));
+    doc(
+        ROOT,
+        vec![
+            ("gen".to_string(), VsfType::hb(generation.to_vec())),
+            ("dk".to_string(), VsfType::ke(me.to_vec())),
+            ("host".to_string(), VsfType::ke(host.to_vec())),
+            ("cmd".to_string(), VsfType::hb(command.to_vec())),
+            ("t".to_string(), VsfType::e(vsf::types::EtType::e6(time))),
+            ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&eggs))),
+        ],
+    )
+}
+
+/// A root grant, read and proved against a chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootGrant {
+    /// The device that signed it: a current, unlocked member of the chain.
+    pub operator: [u8; 32],
+    /// The command it is for ([`root_command`]).
+    pub command: [u8; 32],
+    /// When it was signed (eagle oscillations).
+    pub time: i64,
+}
+
+/// What a host's root helper keeps between grants, in a place only root writes: which fleet it answers, which device it is, the longest chain it has been shown and the newest grant it has taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootHeld {
+    /// The fleet's generation (the chain's genesis hash), fixed when the person granted root at this computer.
+    pub generation: [u8; 32],
+    /// This host's device key, fixed at the same moment.
+    pub host: [u8; 32],
+    /// The most ops any chain shown so far has had: a shorter one is an older one, from before a lock or a removal.
+    pub ops: u64,
+    /// The stamp of the newest grant taken: an older one is a replay.
+    pub last: i64,
+}
+
+/// Why root was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootRefusal {
+    /// The grant or the chain is not what it should be, the signer is no unlocked member, or the signature fails.
+    Session(Refusal),
+    /// The chain is another fleet's, or another claim of the same handle.
+    ForeignFleet,
+    /// The grant names another host.
+    OtherHost,
+    /// The chain is shorter than one already shown.
+    OldChain,
+    /// The grant is older than one already taken.
+    Replayed,
+    /// The grant's stamp is outside its window of the host's clock.
+    Expired,
+}
+
+/// THE HOST'S ROOT HELPER TAKES A GRANT: the chain is the pinned fleet's and no shorter than any shown before; the grant names this host, is signed by a current, unlocked member with the eggs the chain asks of it, is inside its window at `now` and no older than the newest taken.
+/// Returns the grant and what to keep in place of `held`. The same grant is good again inside its window (one command row may call for root more than once); an older one never is.
+pub fn root_take(held: &RootHeld, chain: &MembershipBlob, grant: &[u8], now: i64) -> Result<(RootGrant, RootHeld), RootRefusal> {
+    if chain.genesis_hash() != Some(held.generation) {
+        return Err(RootRefusal::ForeignFleet);
+    }
+    let ops = chain.ops.len() as u64;
+    if ops < held.ops {
+        return Err(RootRefusal::OldChain);
+    }
+    let s = section(grant, ROOT).map_err(RootRefusal::Session)?;
+    let (generation, operator, host, command) = (
+        field32(&s, "gen").map_err(RootRefusal::Session)?,
+        field32(&s, "dk").map_err(RootRefusal::Session)?,
+        field32(&s, "host").map_err(RootRefusal::Session)?,
+        field32(&s, "cmd").map_err(RootRefusal::Session)?,
+    );
+    let time = match s.get_field("t").and_then(|f| f.values.first()) {
+        Some(VsfType::e(vsf::types::EtType::e6(t))) => *t,
+        _ => return Err(RootRefusal::Session(Refusal::BadDocument)),
+    };
+    let eggs = field_eggs(&s, "eggs").map_err(RootRefusal::Session)?;
+    if generation != held.generation {
+        return Err(RootRefusal::ForeignFleet);
+    }
+    if host != held.host {
+        return Err(RootRefusal::OtherHost);
+    }
+    let (members, floor) = chain.fold_full().map_err(|_| RootRefusal::Session(Refusal::Chain))?;
+    if !members.contains(&held.host) {
+        return Err(RootRefusal::ForeignFleet);
+    }
+    let bundle = member_bundle(chain, &members, &operator).map_err(RootRefusal::Session)?;
+    if !pq::verify_eggs(&eggs, &bundle, &root_digest(&generation, &operator, &host, &command, time), floor) {
+        return Err(RootRefusal::Session(Refusal::BadSignature));
+    }
+    if time < held.last {
+        return Err(RootRefusal::Replayed);
+    }
+    // WHY the two-sided test in wide arithmetic: both stamps are a signer's and a clock's words, any i64, and their difference in i64 can overflow.
+    let apart = (now as i128 - time as i128).abs();
+    if apart > ROOT_WINDOW_OSC as i128 {
+        return Err(RootRefusal::Expired);
+    }
+    Ok((RootGrant { operator, command, time }, RootHeld { ops, last: time, ..*held }))
+}
+
+/// What the root helper keeps, as the complete VSF document it is stored as.
+pub const ROOT_HELD: &str = "bridge_root_held";
+
+impl RootHeld {
+    pub fn to_vsf_bytes(&self) -> Result<Vec<u8>, Refusal> {
+        doc(
+            ROOT_HELD,
+            vec![
+                ("gen".to_string(), VsfType::hb(self.generation.to_vec())),
+                ("host".to_string(), VsfType::ke(self.host.to_vec())),
+                ("ops".to_string(), VsfType::u6(self.ops)),
+                ("last".to_string(), VsfType::e(vsf::types::EtType::e6(self.last))),
+            ],
+        )
+    }
+
+    pub fn from_vsf_bytes(bytes: &[u8]) -> Result<Self, Refusal> {
+        let s = section(bytes, ROOT_HELD)?;
+        let ops = match s.get_field("ops").and_then(|f| f.values.first()) {
+            Some(VsfType::u(n, _)) => *n as u64,
+            Some(VsfType::u3(n)) => *n as u64,
+            Some(VsfType::u4(n)) => *n as u64,
+            Some(VsfType::u5(n)) => *n as u64,
+            Some(VsfType::u6(n)) => *n,
+            _ => return Err(Refusal::BadDocument),
+        };
+        let last = match s.get_field("last").and_then(|f| f.values.first()) {
+            Some(VsfType::e(vsf::types::EtType::e6(t))) => *t,
+            _ => return Err(Refusal::BadDocument),
+        };
+        Ok(Self { generation: field32(&s, "gen")?, host: field32(&s, "host")?, ops, last })
+    }
+}
+
+/// The root helper's question to the attest's holder on the same computer: which grants stand now, and under which chain.
+pub const ROOT_ASK: &str = "bridge_root_ask";
+/// The holder's answer: the chain it holds and the grant of every command row running now. No grants is an answer too.
+pub const ROOT_ANSWER: &str = "bridge_root_answer";
+
+pub fn root_ask() -> Result<Vec<u8>, Refusal> {
+    doc(ROOT_ASK, vec![])
+}
+
+/// Is `bytes` the root helper's question?
+pub fn root_asked(bytes: &[u8]) -> bool {
+    section(bytes, ROOT_ASK).is_ok()
+}
+
+pub fn root_answer(chain: &MembershipBlob, grants: &[Vec<u8>]) -> Result<Vec<u8>, Refusal> {
+    let mut s = vsf::VsfSection::new(ROOT_ANSWER);
+    s.add_field("chain", VsfType::ge(chain.to_vsf_bytes().map_err(|_| Refusal::Chain)?));
+    for g in grants {
+        s.add_field("grant", VsfType::ge(g.clone()));
+    }
+    vsf::VsfBuilder::new().creation_time_oscillations(crate::now_oscillations()).provenance_only().add_section_direct(s).build().map_err(|_| Refusal::BadDocument)
+}
+
+/// The chain and the grants an answer carries. Neither is trusted for being carried: [`root_take`] holds both to what the helper kept.
+pub fn root_answered(bytes: &[u8]) -> Result<(MembershipBlob, Vec<Vec<u8>>), Refusal> {
+    let s = section(bytes, ROOT_ANSWER)?;
+    let chain = match s.get_field("chain").and_then(|f| f.values.first()) {
+        Some(VsfType::ge(b)) => MembershipBlob::from_vsf_bytes(b).map_err(|_| Refusal::Chain)?,
+        _ => return Err(Refusal::BadDocument),
+    };
+    let grants = s.get_fields("grant").into_iter().filter_map(|f| match f.values.first() {
+        Some(VsfType::ge(b)) => Some(b.clone()),
+        _ => None,
+    }).collect();
+    Ok((chain, grants))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,5 +1369,109 @@ mod where_tests {
                 _ => panic!("not a refusal"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+    use crate::fleet::{bindreq_signing_bytes, scheme};
+    use crate::keys::Keypair;
+
+    const HP: [u8; 32] = [0xab; 32];
+    const SEED: [u8; 32] = [0xcd; 32];
+    const NOW: i64 = 1 << 50;
+
+    fn key(seed: u8) -> Keypair {
+        Keypair::from_seed(&[seed; 32])
+    }
+    fn pk(k: &Keypair) -> [u8; 32] {
+        k.public.to_bytes()
+    }
+    /// A fleet of `a` (the founder) and `b`.
+    fn fleet(a: &Keypair, b: &Keypair) -> MembershipBlob {
+        let mut chain = MembershipBlob::genesis(a, HP, &SEED, 100);
+        let consent = b.eggs(&bindreq_signing_bytes(&HP, &pk(b), 190), scheme::MASK_BASE);
+        chain.add(a, pk(b), 200, 190, consent);
+        chain
+    }
+    fn held(chain: &MembershipBlob, host: &Keypair) -> RootHeld {
+        RootHeld { generation: chain.genesis_hash().unwrap(), host: pk(host), ops: 0, last: 0 }
+    }
+
+    /// A member's grant for this host is taken, again inside its window, and what is kept moves forward.
+    #[test]
+    fn a_member_s_grant_for_this_host_is_taken() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let cmd = root_command(b"sudo dnf upgrade");
+        let grant = root_grant(&a, &chain, &pk(&b), &cmd, NOW).unwrap();
+        let (got, kept) = root_take(&held(&chain, &b), &chain, &grant, NOW + 5).unwrap();
+        assert_eq!(got, RootGrant { operator: pk(&a), command: cmd, time: NOW });
+        assert_eq!((kept.ops, kept.last), (2, NOW));
+        assert!(root_take(&kept, &chain, &grant, NOW + 9).is_ok(), "one row may call for root twice");
+        assert_ne!(root_command(b"sudo dnf upgrade"), root_command(b"sudo dnf upgrade "));
+    }
+
+    /// Another host, another fleet, a stranger's signature and a bent grant are each refused.
+    #[test]
+    fn a_grant_is_held_to_its_fleet_its_host_and_its_signer() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let chain = fleet(&a, &b);
+        let cmd = root_command(b"id");
+        let grant = root_grant(&a, &chain, &pk(&b), &cmd, NOW).unwrap();
+        assert_eq!(root_take(&held(&chain, &a), &chain, &grant, NOW).err(), Some(RootRefusal::OtherHost));
+        let other = fleet(&c, &b);
+        assert_eq!(root_take(&held(&chain, &b), &other, &grant, NOW).err(), Some(RootRefusal::ForeignFleet));
+        // A device outside the fleet signs under the fleet's own chain: not a member.
+        let strangers = root_grant(&c, &chain, &pk(&b), &cmd, NOW).unwrap();
+        assert_eq!(root_take(&held(&chain, &b), &chain, &strangers, NOW).err(), Some(RootRefusal::Session(Refusal::NotMember)));
+        // A grant for one command does not verify as a grant for another.
+        let mut bent = grant.clone();
+        let at = bent.windows(32).position(|w| w == cmd).unwrap();
+        bent[at] ^= 1;
+        assert!(root_take(&held(&chain, &b), &chain, &bent, NOW).is_err());
+    }
+
+    /// An old grant, a stale one and a chain from before the newest shown are each refused.
+    #[test]
+    fn a_grant_is_held_to_its_time_and_the_chain_to_its_length() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let cmd = root_command(b"id");
+        let first = root_grant(&a, &chain, &pk(&b), &cmd, NOW).unwrap();
+        let second = root_grant(&a, &chain, &pk(&b), &cmd, NOW + 7).unwrap();
+        let (_, kept) = root_take(&held(&chain, &b), &chain, &second, NOW + 7).unwrap();
+        assert_eq!(root_take(&kept, &chain, &first, NOW + 8).err(), Some(RootRefusal::Replayed));
+        assert_eq!(root_take(&held(&chain, &b), &chain, &first, NOW + ROOT_WINDOW_OSC + 1).err(), Some(RootRefusal::Expired));
+        assert_eq!(root_take(&held(&chain, &b), &chain, &first, NOW - ROOT_WINDOW_OSC - 1).err(), Some(RootRefusal::Expired));
+        let longer = RootHeld { ops: 3, ..held(&chain, &b) };
+        assert_eq!(root_take(&longer, &chain, &first, NOW).err(), Some(RootRefusal::OldChain));
+    }
+
+    /// What the helper keeps and what it is answered both read back as written.
+    #[test]
+    fn the_held_state_and_the_answer_round_trip() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let h = RootHeld { ops: 2, last: NOW, ..held(&chain, &b) };
+        assert_eq!(RootHeld::from_vsf_bytes(&h.to_vsf_bytes().unwrap()), Ok(h));
+        assert!(root_asked(&root_ask().unwrap()));
+        assert!(!root_asked(&h.to_vsf_bytes().unwrap()));
+        let grant = root_grant(&a, &chain, &pk(&b), &root_command(b"id"), NOW).unwrap();
+        let (c, grants) = root_answered(&root_answer(&chain, &[grant.clone(), grant.clone()]).unwrap()).unwrap();
+        assert_eq!(c, chain);
+        assert_eq!(grants, vec![grant.clone(), grant]);
+        assert_eq!(root_answered(&root_answer(&chain, &[]).unwrap()).unwrap().1.len(), 0);
+    }
+
+    /// A member the chain has locked signs nothing that is taken.
+    #[test]
+    fn a_locked_member_is_refused() {
+        let (a, b) = (key(1), key(2));
+        let mut chain = fleet(&a, &b);
+        let grant = root_grant(&a, &chain, &pk(&b), &root_command(b"id"), NOW).unwrap();
+        chain.lock(&b, pk(&a), 300);
+        assert_eq!(root_take(&held(&chain, &b), &chain, &grant, NOW).err(), Some(RootRefusal::Session(Refusal::LockedOut)));
     }
 }
