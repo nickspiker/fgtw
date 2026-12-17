@@ -67,7 +67,7 @@ impl Verb {
 }
 
 /// THE LIST: every verb of the fleet's bridge (BRIDGE.md section 3). A verb exists because it is a line here (or of an app's own list under its own domain); nothing is asked for by any other name.
-pub const VERBS: [Verb; 9] = [
+pub const VERBS: [Verb; 10] = [
     // The identities the host offers this operator: what a menu is drawn from.
     Verb::fleet("offers", Takes::Nothing, Answers::Blob, true),
     // The device's own log.
@@ -83,6 +83,8 @@ pub const VERBS: [Verb; 9] = [
     Verb::fleet("shell.reset", Takes::Nothing, Answers::Nothing, false),
     // A file with its name, into the directory the host's shell stands in; the answer is the hash of what landed.
     Verb::fleet("land", Takes::Blob, Answers::Value, false),
+    // Where a sibling of this fleet can be reached: asked of the attest holder on this computer (Photon on a desktop), answered from what it holds — the sibling's signed address set and the path it has proven now ([`where_ask`], [`where_answer`]). On: it reads nothing a same-user process could not watch Photon do (Nick, 2026-12-14).
+    Verb::fleet("where", Takes::Blob, Answers::Blob, true),
 ];
 
 /// A verb of the fleet's list by its name (for the operator's side, which knows what it wants to ask).
@@ -639,6 +641,165 @@ pub fn offers(table: &[Verb]) -> Vec<u8> {
     table.iter().flat_map(|v| v.id()).collect()
 }
 
+// ── The fleet "where": a sibling's address, from the attest holder on this computer ──
+//
+// A program on this computer (RustDesk, a bridge) asks the attest holder (Photon on a desktop, the identity service on ferros) where a sibling of the fleet can be reached, instead of asking fgtw.org: the holder keeps each sibling's signed address set from its own traffic, and has often just proven a path to it. Owner, 2026-12-14: fgtw.org is the last resort.
+// The answer carries the sibling's SIGNED set record verbatim (the asker verifies it with the code it already has and need not trust the holder), and an unsigned hint: the address the holder has a working path to now, if any.
+// Membership is NOT proven by the answer: a signature says the device claims these addresses; that the device is a current sibling is the asker's chain to check.
+
+/// The ask's section.
+pub const WHERE_ASK: &str = "where";
+/// The answer's section.
+pub const WHERE_ANSWER: &str = "where_answer";
+
+/// Why a holder refuses a `where`. Typed, never words: the asker branches on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WhereRefusal {
+    /// Nobody is attested on this device: it holds no fleet to answer for.
+    NotAttested = 0,
+    /// The key asked about is not a sibling in the chain the holder holds.
+    NotASibling = 1,
+    /// A sibling, but the holder holds no address set for it.
+    Unknown = 2,
+}
+
+impl WhereRefusal {
+    fn from_code(c: u64) -> Option<Self> {
+        match c {
+            0 => Some(Self::NotAttested),
+            1 => Some(Self::NotASibling),
+            2 => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+/// A `where` answer, read and verified.
+#[cfg(feature = "client")]
+pub enum WhereReply {
+    /// The sibling's address set, verified under its own key (and asked-for: the record is the asked device's), and the holder's hint.
+    Found { set: crate::client::DeviceSet, hint: Option<core::net::SocketAddr> },
+    Refused(WhereRefusal),
+}
+
+#[cfg(feature = "client")]
+fn where_doc(section: vsf::VsfSection) -> Result<Vec<u8>, String> {
+    vsf::VsfBuilder::new()
+        .creation_time_oscillations(crate::now_oscillations())
+        .add_section_direct(section)
+        .build()
+        .map_err(|e| alloc::format!("where document: {e}"))
+}
+
+/// The ask: where is `device`? Names the verb by its identity, the sibling by its key.
+#[cfg(feature = "client")]
+pub fn where_ask(device: &[u8; 32]) -> Result<Vec<u8>, String> {
+    let verb = verb("where").ok_or("the where verb is missing from the list")?;
+    let mut s = vsf::VsfSection::new(WHERE_ASK);
+    s.add_field("verb", VsfType::hb(verb.id().to_vec()));
+    s.add_field("dk", VsfType::ke(device.to_vec()));
+    where_doc(s)
+}
+
+/// The holder's read of an ask: the device asked about, or `None` for anything that is not a verifying `where` ask.
+#[cfg(feature = "client")]
+pub fn where_read_ask(bytes: &[u8]) -> Option<[u8; 32]> {
+    use vsf::schema::{SectionBuilder, SectionSchema, TypeConstraint};
+    let schema = SectionSchema::new(WHERE_ASK).field("verb", TypeConstraint::Any).field("dk", TypeConstraint::Any);
+    let s = SectionBuilder::parse_document(schema, bytes, None).ok()?;
+    let want = verb("where")?.id();
+    match s.get_fields("verb").first().and_then(|f| f.values.first()) {
+        Some(VsfType::hb(b)) if b.as_slice() == want.as_slice() => {}
+        _ => return None,
+    }
+    match s.get_fields("dk").first().and_then(|f| f.values.first()) {
+        Some(VsfType::ke(b)) => b.as_slice().try_into().ok(),
+        _ => None,
+    }
+}
+
+/// The holder's answer: the sibling's set record, its egg blob and the set blob it points at, verbatim as the holder holds them, and the path it has proven now, if any.
+#[cfg(feature = "client")]
+pub fn where_answer(rec: &crate::phonebook::Record, eggs: &[u8], set: &[u8], hint: Option<core::net::SocketAddr>) -> Result<Vec<u8>, String> {
+    let mut s = vsf::VsfSection::new(WHERE_ANSWER);
+    s.add_field("rec", VsfType::v(b'r', rec.0.to_vec()));
+    s.add_field("eggs", VsfType::v(b'r', eggs.to_vec()));
+    s.add_field("set", VsfType::v(b'r', set.to_vec()));
+    if let Some(h) = hint {
+        s.add_field(
+            "hint",
+            match h.ip() {
+                core::net::IpAddr::V4(v4) => VsfType::ni(v4.octets()),
+                core::net::IpAddr::V6(v6) => VsfType::nj(v6.octets()),
+            },
+        );
+        s.add_field("hint_port", VsfType::np(h.port()));
+    }
+    where_doc(s)
+}
+
+/// The holder's refusal.
+#[cfg(feature = "client")]
+pub fn where_refuse(why: WhereRefusal) -> Result<Vec<u8>, String> {
+    let mut s = vsf::VsfSection::new(WHERE_ANSWER);
+    s.add_field("refused", VsfType::u(why as usize, false));
+    where_doc(s)
+}
+
+/// The asker's read of an answer about `asked`: the set verified under the record's own key (anchor egg) and held to be the asked device's — without that, a holder could answer any ask with any valid record and send the asker elsewhere. Err for anything that is not a well-formed, verifying answer.
+#[cfg(feature = "client")]
+pub fn where_read_answer(bytes: &[u8], asked: &[u8; 32]) -> Result<WhereReply, String> {
+    use crate::phonebook::{Record, STRIDE};
+    use vsf::schema::{SectionBuilder, SectionSchema, TypeConstraint};
+    let schema = SectionSchema::new(WHERE_ANSWER)
+        .field("refused", TypeConstraint::Any)
+        .field("rec", TypeConstraint::Any)
+        .field("eggs", TypeConstraint::Any)
+        .field("set", TypeConstraint::Any)
+        .field("hint", TypeConstraint::Any)
+        .field("hint_port", TypeConstraint::Any);
+    let s = SectionBuilder::parse_document(schema, bytes, None).map_err(|e| alloc::format!("where answer: {e}"))?;
+    let first = |name: &str| s.get_fields(name).first().and_then(|f| f.values.first()).cloned();
+    if let Some(v) = first("refused") {
+        let code = match v {
+            VsfType::u(n, _) => n as u64,
+            VsfType::u3(n) => n as u64,
+            VsfType::u4(n) => n as u64,
+            VsfType::u5(n) => n as u64,
+            VsfType::u6(n) => n,
+            _ => return Err("where answer: refusal is not a code".into()),
+        };
+        return WhereRefusal::from_code(code).map(WhereReply::Refused).ok_or_else(|| "where answer: unknown refusal".into());
+    }
+    let bytes_of = |name: &str| match first(name) {
+        Some(VsfType::v(_, b)) => Ok(b),
+        _ => Err(alloc::format!("where answer: no {name}")),
+    };
+    let rec_bytes = bytes_of("rec")?;
+    // WHY/PROOF: the record is holder-written and copied into a fixed array — a wrong length would panic the copy.
+    if rec_bytes.len() != STRIDE {
+        return Err("where answer: record is not one slot".into());
+    }
+    let mut a = [0u8; STRIDE];
+    a.copy_from_slice(&rec_bytes);
+    let rec = Record(a);
+    let (eggs, set) = (bytes_of("eggs")?, bytes_of("set")?);
+    if rec.device_pubkey() != *asked {
+        return Err("where answer: the record is another device's".into());
+    }
+    if !rec.verify_address_set(&eggs, &set) {
+        return Err("where answer: the set record does not verify".into());
+    }
+    let addrs = crate::phonebook::address_set_entries(&set).ok_or("where answer: the set does not parse")?;
+    let hint = match (first("hint"), first("hint_port")) {
+        (Some(VsfType::ni(b)), Some(VsfType::np(p))) => Some(core::net::SocketAddr::new(core::net::IpAddr::from(b), p)),
+        (Some(VsfType::nj(b)), Some(VsfType::np(p))) => Some(core::net::SocketAddr::new(core::net::IpAddr::from(b), p)),
+        _ => None,
+    };
+    Ok(WhereReply::Found { set: crate::client::DeviceSet { device: *asked, published: rec.epoch(), addrs }, hint })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,6 +1087,58 @@ mod tests {
             assert_eq!(kind(&answer), None);
             let (half, _) = Half::new();
             assert!(half.opening(&answer, &[2; 32]).is_err());
+        }
+    }
+}
+
+#[cfg(all(test, feature = "client"))]
+mod where_tests {
+    use super::*;
+    use crate::keys::derive_device_keypair;
+    use crate::phonebook::{AddrKind, Record, SetAddr};
+
+    fn sa(s: &str) -> core::net::SocketAddr {
+        s.parse().unwrap()
+    }
+
+    /// The ask names the device and reads back only as a `where` ask; the answer carries the signed set verbatim and the hint, and reads back verified for the device asked about.
+    #[test]
+    fn a_where_round_trips_and_is_held_to_the_device_asked() {
+        let dev = derive_device_keypair(&[5u8; 16]);
+        let me = dev.public.to_bytes();
+        let ask = where_ask(&me).unwrap();
+        assert_eq!(where_read_ask(&ask), Some(me));
+        assert_eq!(where_read_ask(&where_refuse(WhereRefusal::Unknown).unwrap()), None, "an answer is not an ask");
+
+        let entries = [SetAddr { addr: sa("192.168.1.100:4383"), kind: AddrKind::Interface, seen: 7 }, SetAddr { addr: sa("[2600:100f::1]:4383"), kind: AddrKind::Interface, seen: 7 }];
+        let (rec, eggs, set) = Record::sign_device_address_set(&dev, crate::fleet::scheme::MASK_BASE, &[6u8; 32], &entries, 7);
+        let hint = sa("97.46.103.153:4383");
+        let answer = where_answer(&rec, &eggs, &set, Some(hint)).unwrap();
+        match where_read_answer(&answer, &me).unwrap() {
+            WhereReply::Found { set, hint: h } => {
+                assert_eq!(set.device, me);
+                assert_eq!(set.addrs.len(), 2);
+                assert_eq!(h, Some(hint));
+            }
+            WhereReply::Refused(r) => panic!("refused {r:?}"),
+        }
+        // The same answer about another device is refused: a holder cannot redirect the asker with someone else's valid record.
+        assert!(where_read_answer(&answer, &[9u8; 32]).is_err());
+        // A tampered set no longer verifies under the record's signature.
+        let mut bent = set.clone();
+        let last = bent.len() - 1;
+        bent[last] ^= 1;
+        assert!(where_read_answer(&where_answer(&rec, &eggs, &bent, None).unwrap(), &me).is_err());
+    }
+
+    /// A refusal reads back as its typed reason.
+    #[test]
+    fn a_refusal_reads_back_typed() {
+        for r in [WhereRefusal::NotAttested, WhereRefusal::NotASibling, WhereRefusal::Unknown] {
+            match where_read_answer(&where_refuse(r).unwrap(), &[1u8; 32]).unwrap() {
+                WhereReply::Refused(got) => assert_eq!(got, r),
+                WhereReply::Found { .. } => panic!("found"),
+            }
         }
     }
 }
