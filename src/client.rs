@@ -1264,6 +1264,256 @@ pub fn pull_fstate_seen<T: FgtwTransport, S: FleetSealer>(
     Ok(Some((fstate_from_bytes(&plaintext)?, *blake3::hash(&resp.body).as_bytes())))
 }
 
+// ── The phonebook at the seed (pb_put, pb_devices, pb_get) ──
+// The request documents, the answers' verification and the calls over a transport, for every app: moved here from Photon's phonebook client (2026-12-16) so ferros's identity service asks the same way.
+
+/// Why a phonebook call gave nothing.
+#[derive(Debug)]
+pub enum PbError {
+    Network(String),
+    NotFound,
+    Rejected(String),
+    /// The seed returned a record whose own signature does not verify. Treated as absence, never as data: a seed that serves a forged row must not be able to redirect anyone.
+    Unverified(String),
+}
+
+impl core::fmt::Display for PbError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            PbError::Network(s) => write!(f, "network: {}", s),
+            PbError::NotFound => write!(f, "no record"),
+            PbError::Rejected(s) => write!(f, "rejected: {}", s),
+            PbError::Unverified(why) => write!(f, "record failed verification: {}", why),
+        }
+    }
+}
+
+/// Every address one device published, freshest first, as its verified set said.
+pub struct DeviceSet {
+    pub device: [u8; 32],
+    /// The set's own timestamp (Eagle oscillations): every address in it was current then.
+    pub published: i64,
+    pub addrs: Vec<crate::phonebook::SetAddr>,
+}
+
+/// The `pb_put` request for one signed record and its egg blob, with the address set it points at when it is a set record.
+/// The worker verifies the record's eggs and the slot's epoch again before storing; a `stale` answer means a newer one already stands.
+pub fn pb_put_doc(rec: &crate::phonebook::Record, eggs: &[u8], set: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let mut section = vsf::VsfSection::new("pb_put");
+    section.add_field("rec", VsfType::v(b'r', rec.0.to_vec()));
+    section.add_field("eggs", VsfType::v(b'r', eggs.to_vec()));
+    if let Some(set) = set {
+        section.add_field("set", VsfType::v(b'r', set.to_vec()));
+    }
+    unsigned_req(section)
+}
+
+/// The `pb_devices` request: an identity's count record, its pointer run and every pointed device's address records, in one answer.
+pub fn pb_devices_doc(handle_proof: &[u8; 32]) -> Result<Vec<u8>, String> {
+    let mut section = vsf::VsfSection::new("pb_devices");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    unsigned_req(section)
+}
+
+/// The `pb_get` request for one device's address record.
+pub fn pb_get_doc(device_pubkey: &[u8; 32]) -> Result<Vec<u8>, String> {
+    let mut section = vsf::VsfSection::new("pb_get");
+    section.add_field("key", VsfType::v(b'r', crate::phonebook::key_address(device_pubkey).to_vec()));
+    unsigned_req(section)
+}
+
+/// A phonebook answer as the seed gave it: its bytes, or the refusal its `error` frame or its status names.
+pub fn pb_answer(status: u16, body: Vec<u8>) -> Result<Vec<u8>, PbError> {
+    if let Some((reason, detail)) = error_frame(&body) {
+        return Err(match reason.as_str() {
+            "not_found" => PbError::NotFound,
+            _ => PbError::Rejected(format!("{reason}: {detail}")),
+        });
+    }
+    if !(200..300).contains(&status) {
+        return Err(PbError::Network(format!("transport {status}")));
+    }
+    Ok(body)
+}
+
+fn pb_fp(k: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(8);
+    for b in &k[..4] {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// A signature that "does not verify" is either a blob that no longer PARSES as the `n` egg lists the record expects, or a parse whose signature fails: name which, with the schemes it carries.
+fn egg_blob_shape(blob: &[u8], n: usize) -> String {
+    match crate::phonebook::eggs_blob_lists(blob, n) {
+        None => {
+            // WHY the min: the blob is the seed's, of any length, and only its first bytes are shown.
+            let head = &blob[..blob.len().min(12)];
+            let mut hex = String::with_capacity(head.len() * 2);
+            for b in head {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            format!("egg blob does not parse as {} list(s) ({} bytes, starts {})", n, blob.len(), hex)
+        }
+        Some(lists) => format!("egg blob parses ({} list(s), schemes {:?}) but the signature fails", lists.len(), lists.iter().map(|l| l.iter().map(|e| e.scheme).collect::<Vec<_>>()).collect::<Vec<_>>()),
+    }
+}
+
+/// WHICH check a registry failed (field 2026-10-21: 268 bare "record failed verification" on one desktop, the error naming no cause). Walks RegistryView::verify's checks in the same order and names the first failure.
+fn unverified_reason(view: &crate::phonebook::RegistryView, handle_proof: &[u8; 32]) -> String {
+    let rec = |r: &crate::phonebook::Record| format!("index {} epoch {} device {}", r.index(), r.epoch(), pb_fp(&r.device_pubkey()));
+    if let Some(c) = &view.count {
+        let Some(blob) = view.blob(c) else { return format!("count record's egg blob missing (count {}, {} blob(s) held)", c.count(), view.blobs.len()) };
+        if !c.verify_count(blob) {
+            return format!("count record's signature does not verify (count {}, epoch {}, witness {}): {}", c.count(), c.epoch(), pb_fp(&c.witness()), egg_blob_shape(blob, 2));
+        }
+        if !c.verify_departure(blob) {
+            return format!("count record's departure consent does not verify (epoch {})", c.epoch());
+        }
+        if c.handle_proof() != *handle_proof {
+            return format!("count record names identity {}", pb_fp(&c.handle_proof()));
+        }
+        if c.count() as usize != view.pointers.len() {
+            return format!("count says {} but {} pointer(s) came back", c.count(), view.pointers.len());
+        }
+    } else if !view.pointers.is_empty() {
+        return format!("{} pointer(s) but no count record", view.pointers.len());
+    }
+    for (i, p) in view.pointers.iter().enumerate() {
+        let Some(blob) = view.blob(p) else { return format!("pointer's egg blob missing ({})", rec(p)) };
+        if !p.verify_placement(blob) {
+            return format!("pointer's placement signature does not verify ({}, placer {}): {}", rec(p), pb_fp(&p.placer()), egg_blob_shape(blob, 1));
+        }
+        if p.handle_proof() != *handle_proof {
+            return format!("pointer names identity {} ({})", pb_fp(&p.handle_proof()), rec(p));
+        }
+        if p.index() as usize != i {
+            return format!("pointer run is not dense: slot {} holds {}", i, rec(p));
+        }
+    }
+    "no single check failed (verify and this walk disagree)".to_string()
+}
+
+/// A `pb_devices` answer, read and verified: the registry view (the count and placements verify, or the whole answer is refused), the address records and the address sets that verify under a pointed device of this identity.
+/// The document is verified whole before any field is read; a record that fails its own check is left out, never returned.
+pub fn pb_devices_read(bytes: &[u8], handle_proof: &[u8; 32]) -> Result<(crate::phonebook::RegistryView, Vec<crate::phonebook::Record>, Vec<DeviceSet>), PbError> {
+    use crate::phonebook::{Record, RecordKind, STRIDE};
+    let schema = vsf::schema::SectionSchema::new("pb_devices")
+        .field("rec", vsf::schema::TypeConstraint::Any)
+        .field("eggs", vsf::schema::TypeConstraint::Any)
+        .field("set", vsf::schema::TypeConstraint::Any);
+    let section = vsf::schema::SectionBuilder::parse_document(schema, bytes, None).map_err(|_| PbError::NotFound)?;
+    let mut view = crate::phonebook::RegistryView::default();
+    let mut addresses = Vec::new();
+    let mut set_records = Vec::new();
+    for field in section.get_fields("eggs") {
+        if let Some(VsfType::v(_, b)) = field.values.first() {
+            view.add_blob(b.clone());
+        }
+    }
+    // Address sets, filed by content address like the eggs: each set record names its own by pointer.
+    let sets: Vec<([u8; 32], Vec<u8>)> = section
+        .get_fields("set")
+        .into_iter()
+        .filter_map(|f| match f.values.first() {
+            Some(VsfType::v(_, b)) => Some((crate::phonebook::address_set_ptr(b), b.clone())),
+            _ => None,
+        })
+        .collect();
+    for field in section.get_fields("rec") {
+        let Some(VsfType::v(_, b)) = field.values.first() else { continue };
+        if b.len() != STRIDE {
+            continue;
+        }
+        let mut a = [0u8; STRIDE];
+        a.copy_from_slice(b);
+        let rec = Record(a);
+        match rec.kind() {
+            RecordKind::IdentityCount => view.count = Some(rec),
+            RecordKind::DevicePointer => view.pointers.push(rec),
+            RecordKind::DeviceAddress => addresses.push(rec),
+            RecordKind::DeviceAddressSet => set_records.push(rec),
+            RecordKind::Empty => {}
+        }
+    }
+    // The pointer run arrives in read order but storage owes us nothing: sort by index, then let verify() judge density and signatures.
+    view.pointers.sort_by_key(|p| p.index());
+    if !view.verify(handle_proof) {
+        return Err(PbError::Unverified(unverified_reason(&view, handle_proof)));
+    }
+    let pointed: Vec<[u8; 32]> = view.devices();
+    addresses.retain(|a| view.blob(a).is_some_and(|eggs| a.verify_address(eggs)) && a.handle_proof() == *handle_proof && pointed.contains(&a.device_pubkey()));
+    // A set counts only as its signature, identity and pointer say: signed by a pointed device under this identity, over exactly the set it points at.
+    let device_sets = set_records
+        .iter()
+        .filter(|s| s.handle_proof() == *handle_proof && pointed.contains(&s.device_pubkey()))
+        .filter_map(|s| {
+            let set = &sets.iter().find(|(p, _)| *p == s.set_ptr())?.1;
+            if !view.blob(s).is_some_and(|eggs| s.verify_address_set(eggs, set)) {
+                return None;
+            }
+            Some(DeviceSet { device: s.device_pubkey(), published: s.epoch(), addrs: crate::phonebook::address_set_entries(set)? })
+        })
+        .collect();
+    Ok((view, addresses, device_sets))
+}
+
+/// The raw 256-byte record and its egg blob out of a `pb_rec` answer. Verified read: header and provenance before any field is trusted; the record's own eggs are checked by the caller on top. An answer without a blob yields an empty one, which verifies nothing.
+pub fn pb_rec_read(bytes: &[u8]) -> Option<(crate::phonebook::Record, Vec<u8>)> {
+    use crate::phonebook::{Record, STRIDE};
+    let schema = vsf::schema::SectionSchema::new("pb_rec").field("rec", vsf::schema::TypeConstraint::Any).field("eggs", vsf::schema::TypeConstraint::Any);
+    let section = vsf::schema::SectionBuilder::parse_document(schema, bytes, None).ok()?;
+    let rec = match section.get_fields("rec").first().and_then(|f| f.values.first()) {
+        Some(VsfType::v(_, b)) if b.len() == STRIDE => {
+            let mut a = [0u8; STRIDE];
+            a.copy_from_slice(b);
+            Record(a)
+        }
+        _ => return None,
+    };
+    let eggs = match section.get_fields("eggs").first().and_then(|f| f.values.first()) {
+        Some(VsfType::v(_, b)) => b.clone(),
+        _ => Vec::new(),
+    };
+    Some((rec, eggs))
+}
+
+/// A `pb_get` answer, read and verified: the address record `device_pubkey` signed.
+/// The caller may rely on "the holder of this key claims this address", and on nothing about which fleet it belongs to: the handle proof is inside the signature, so the device said it, and the membership chain is what proves it.
+pub fn pb_get_read(bytes: &[u8], device_pubkey: &[u8; 32]) -> Result<crate::phonebook::Record, PbError> {
+    let (rec, eggs) = pb_rec_read(bytes).ok_or(PbError::NotFound)?;
+    // Verify before returning: a record that fails is absence, not data.
+    if !rec.verify_address(&eggs) {
+        return Err(PbError::Unverified(format!("address record's signature does not verify (device {}, epoch {}): {}", pb_fp(&rec.device_pubkey()), rec.epoch(), egg_blob_shape(&eggs, 1))));
+    }
+    // The record must be the one asked for: without this a seed could answer any query with any valid record and redirect the asker to a device it never asked about.
+    if rec.key() != Some(crate::phonebook::key_address(device_pubkey)) {
+        return Err(PbError::Unverified("the seed answered with a different record than the one asked for".to_string()));
+    }
+    Ok(rec)
+}
+
+fn pb_call<T: FgtwTransport>(t: &T, doc: Result<Vec<u8>, String>) -> Result<Vec<u8>, PbError> {
+    let resp = t.post(doc.map_err(|e| PbError::Network(format!("build: {e}")))?).map_err(|e| PbError::Network(format!("post: {e}")))?;
+    pb_answer(resp.status, resp.body)
+}
+
+/// Publish one signed record ([`pb_put_doc`]) over `t`.
+pub fn pb_put<T: FgtwTransport>(t: &T, rec: &crate::phonebook::Record, eggs: &[u8], set: Option<&[u8]>) -> Result<(), PbError> {
+    pb_call(t, pb_put_doc(rec, eggs, set)).map(|_| ())
+}
+
+/// An identity's verified registry and addresses ([`pb_devices_read`]) over `t`.
+pub fn pb_devices<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32]) -> Result<(crate::phonebook::RegistryView, Vec<crate::phonebook::Record>, Vec<DeviceSet>), PbError> {
+    pb_devices_read(&pb_call(t, pb_devices_doc(handle_proof))?, handle_proof)
+}
+
+/// One device's verified address record ([`pb_get_read`]) over `t`.
+pub fn pb_get<T: FgtwTransport>(t: &T, device_pubkey: &[u8; 32]) -> Result<crate::phonebook::Record, PbError> {
+    pb_get_read(&pb_call(t, pb_get_doc(device_pubkey))?, device_pubkey)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
