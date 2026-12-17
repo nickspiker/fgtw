@@ -146,5 +146,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("whakaweto"),
         Msg::SecRemoteOn => o.write_str("Kua kā te mana tawhiti"),
         Msg::SecRemoteOff => o.write_str("Kua weto te mana tawhiti"),
+        Msg::SecRoot { on } => o.write_str(if on { "root mō ngā tono tawhiti: kā" } else { "root mō ngā tono tawhiti: weto" }),
+        Msg::SecRootHint => o.write_str("Ka tuku i te tono i tukuna mai i tētahi o ō atu pūrere kia rere hei root i tēnei rorohiko ina kei roto te kupu sudo. Ina whakakāngia, ka tono tēnei rorohiko i tana kupuhipa kaiwhakahaere kotahi te wā, ā, ka mau tonu te whakaaetanga i muri. Kua hainatia ia tono pērā e te pūrere nāna i tuku, ā, kāore he mea kē atu i tēnei rorohiko e whiwhi root."),
+        Msg::SecRootEnableAsk => o.write_str("Tāurua tō handle hei WHAKAKĀ i te root mō ngā tono tawhiti. Kātahi ka tono tēnei rorohiko i tana kupuhipa kaiwhakahaere, kotahi te wā."),
+        Msg::SecRootDisableAsk => o.write_str("Tāurua tō handle hei whakaweto i te root mō ngā tono tawhiti:"),
+        Msg::SecRootOn => o.write_str("Kua kā te root mō ngā tono tawhiti"),
+        Msg::SecRootOff => o.write_str("Kua weto te root mō ngā tono tawhiti"),
+        Msg::SecRootRefused => o.write_str("Kāore tēnei rorohiko i tuku root"),
     }
 }

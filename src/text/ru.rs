@@ -151,5 +151,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("выключить"),
         Msg::SecRemoteOn => o.write_str("Удалённое управление включено"),
         Msg::SecRemoteOff => o.write_str("Удалённое управление выключено"),
+        Msg::SecRoot { on } => o.write_str(if on { "root для удалённых команд: вкл" } else { "root для удалённых команд: выкл" }),
+        Msg::SecRootHint => o.write_str("Позволяет команде, отправленной с другого твоего устройства, выполняться на этом компьютере от имени root, если в ней есть sudo. При включении этот компьютер один раз спросит пароль администратора, и после этого разрешение остаётся. Каждая такая команда подписана устройством, которое её отправило, и больше ничто на этом компьютере не получает root."),
+        Msg::SecRootEnableAsk => o.write_str("Введи свой handle, чтобы ВКЛЮЧИТЬ root для удалённых команд. Затем этот компьютер один раз спросит пароль администратора."),
+        Msg::SecRootDisableAsk => o.write_str("Введи свой handle, чтобы выключить root для удалённых команд:"),
+        Msg::SecRootOn => o.write_str("Root для удалённых команд включён"),
+        Msg::SecRootOff => o.write_str("Root для удалённых команд выключен"),
+        Msg::SecRootRefused => o.write_str("Этот компьютер не дал root"),
     }
 }

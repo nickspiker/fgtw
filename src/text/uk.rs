@@ -155,5 +155,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("вимкнути"),
         Msg::SecRemoteOn => o.write_str("Віддалене керування увімкнено"),
         Msg::SecRemoteOff => o.write_str("Віддалене керування вимкнено"),
+        Msg::SecRoot { on } => o.write_str(if on { "root для віддалених команд: увімк" } else { "root для віддалених команд: вимк" }),
+        Msg::SecRootHint => o.write_str("Дозволяє команді, надісланій з іншого твого пристрою, виконуватися на цьому комп'ютері від імені root, якщо в ній є sudo. Під час увімкнення цей комп'ютер один раз запитає пароль адміністратора, і після цього дозвіл лишається. Кожну таку команду підписує пристрій, який її надіслав, і більше ніщо на цьому комп'ютері не отримує root."),
+        Msg::SecRootEnableAsk => o.write_str("Введи свій handle, щоб УВІМКНУТИ root для віддалених команд. Потім цей комп'ютер один раз запитає пароль адміністратора."),
+        Msg::SecRootDisableAsk => o.write_str("Введи свій handle, щоб вимкнути root для віддалених команд:"),
+        Msg::SecRootOn => o.write_str("Root для віддалених команд увімкнено"),
+        Msg::SecRootOff => o.write_str("Root для віддалених команд вимкнено"),
+        Msg::SecRootRefused => o.write_str("Цей комп'ютер не дав root"),
     }
 }

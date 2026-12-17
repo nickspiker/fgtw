@@ -145,5 +145,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("i-off"),
         Msg::SecRemoteOn => o.write_str("Naka-on ang remote control"),
         Msg::SecRemoteOff => o.write_str("Naka-off ang remote control"),
+        Msg::SecRoot { on } => o.write_str(if on { "root para sa remote na command: naka-on" } else { "root para sa remote na command: naka-off" }),
+        Msg::SecRootHint => o.write_str("Hinahayaang tumakbo bilang root sa computer na ito ang command na ipinadala mula sa isa sa iba mong device kapag may sudo ito. Kapag in-on, hihingin ng computer na ito ang administrator password nito nang isang beses, at mananatili itong pinahintulutan pagkatapos. Bawat ganoong command ay pirmado ng device na nagpadala nito, at wala nang iba sa computer na ito ang binibigyan ng root."),
+        Msg::SecRootEnableAsk => o.write_str("I-type ang handle mo para I-ON ang root para sa remote na command. Hihingin ng computer na ito ang administrator password nito, isang beses."),
+        Msg::SecRootDisableAsk => o.write_str("I-type ang handle mo para i-off ang root para sa remote na command:"),
+        Msg::SecRootOn => o.write_str("Naka-on ang root para sa remote na command"),
+        Msg::SecRootOff => o.write_str("Naka-off ang root para sa remote na command"),
+        Msg::SecRootRefused => o.write_str("Hindi nagbigay ng root ang computer na ito"),
     }
 }

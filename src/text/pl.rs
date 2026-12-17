@@ -165,5 +165,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("wyłącz"),
         Msg::SecRemoteOn => o.write_str("Zdalne sterowanie jest włączone"),
         Msg::SecRemoteOff => o.write_str("Zdalne sterowanie jest wyłączone"),
+        Msg::SecRoot { on } => o.write_str(if on { "root dla zdalnych poleceń: włączony" } else { "root dla zdalnych poleceń: wyłączony" }),
+        Msg::SecRootHint => o.write_str("Pozwala poleceniu wysłanemu z innego twojego urządzenia działać jako root na tym komputerze, gdy zawiera sudo. Przy włączaniu ten komputer raz prosi o hasło administratora, a potem zgoda zostaje. Każde takie polecenie jest podpisane przez urządzenie, które je wysłało, i nic innego na tym komputerze nie dostaje roota."),
+        Msg::SecRootEnableAsk => o.write_str("Wpisz swój handle, by WŁĄCZYĆ root dla zdalnych poleceń. Ten komputer poprosi wtedy raz o hasło administratora."),
+        Msg::SecRootDisableAsk => o.write_str("Wpisz swój handle, by wyłączyć root dla zdalnych poleceń:"),
+        Msg::SecRootOn => o.write_str("Root dla zdalnych poleceń jest włączony"),
+        Msg::SecRootOff => o.write_str("Root dla zdalnych poleceń jest wyłączony"),
+        Msg::SecRootRefused => o.write_str("Ten komputer nie przyznał roota"),
     }
 }

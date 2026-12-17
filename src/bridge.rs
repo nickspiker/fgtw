@@ -952,6 +952,14 @@ pub fn root_take(held: &RootHeld, chain: &MembershipBlob, grant: &[u8], now: i64
 pub const ROOT_HELD: &str = "bridge_root_held";
 
 impl RootHeld {
+    /// What the helper is given the moment the person grants root at this computer: the fleet `chain` is, `host` in it, as long as it is now, and no grant older than `now`.
+    /// `None` when the chain has no first link or `host` is not one of its members.
+    pub fn pin(chain: &MembershipBlob, host: &[u8; 32], now: i64) -> Option<RootHeld> {
+        let generation = chain.genesis_hash()?;
+        chain.fold().ok().filter(|m| m.contains(host))?;
+        Some(RootHeld { generation, host: *host, ops: chain.ops.len() as u64, last: now })
+    }
+
     pub fn to_vsf_bytes(&self) -> Result<Vec<u8>, Refusal> {
         doc(
             ROOT_HELD,

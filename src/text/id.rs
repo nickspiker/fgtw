@@ -146,5 +146,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("nonaktifkan"),
         Msg::SecRemoteOn => o.write_str("Kendali jarak jauh aktif"),
         Msg::SecRemoteOff => o.write_str("Kendali jarak jauh nonaktif"),
+        Msg::SecRoot { on } => o.write_str(if on { "root untuk perintah jarak jauh: aktif" } else { "root untuk perintah jarak jauh: nonaktif" }),
+        Msg::SecRootHint => o.write_str("Mengizinkan perintah yang dikirim dari salah satu perangkatmu yang lain berjalan sebagai root di komputer ini bila perintah itu memuat sudo. Saat diaktifkan, komputer ini meminta kata sandi administratornya satu kali, dan setelah itu izinnya tetap berlaku. Setiap perintah seperti itu ditandatangani oleh perangkat yang mengirimnya, dan tidak ada hal lain di komputer ini yang diberi root."),
+        Msg::SecRootEnableAsk => o.write_str("Ketik handle-mu untuk MENGAKTIFKAN root untuk perintah jarak jauh. Komputer ini lalu meminta kata sandi administratornya, satu kali."),
+        Msg::SecRootDisableAsk => o.write_str("Ketik handle-mu untuk menonaktifkan root untuk perintah jarak jauh:"),
+        Msg::SecRootOn => o.write_str("Root untuk perintah jarak jauh aktif"),
+        Msg::SecRootOff => o.write_str("Root untuk perintah jarak jauh nonaktif"),
+        Msg::SecRootRefused => o.write_str("Komputer ini tidak memberikan root"),
     }
 }

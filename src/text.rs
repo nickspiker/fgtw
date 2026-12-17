@@ -432,6 +432,19 @@ pub enum Msg<'a> {
     SecRemoteOn,
     /// Photon's and ferros's. One-line. Said when the switch has gone off.
     SecRemoteOff,
+    /// Photon's. One-line. The root switch's pill, as it stands: a sudo in a command from one of the person's other devices runs as root here.
+    SecRoot { on: bool },
+    /// Photon's. Wrapping. Under the root switch: what it allows, that the computer asks for its password once, and that each command is signed.
+    SecRootHint,
+    /// Photon's. Wrapping. Over the handle box when the root switch is being turned on.
+    SecRootEnableAsk,
+    /// Photon's. Wrapping. Over the handle box when the root switch is being turned off.
+    SecRootDisableAsk,
+    /// Photon's. One-line. Said when the root switch has gone on, and when it has gone off.
+    SecRootOn,
+    SecRootOff,
+    /// Photon's. One-line. Said when the computer's own prompt was cancelled or refused, so the switch stayed off.
+    SecRootRefused,
 }
 
 /// Message `m` in language `l`, written into `o`.
@@ -604,6 +617,14 @@ mod tests {
         add(Msg::SecDisable, 0, true);
         add(Msg::SecRemoteOn, 0, true);
         add(Msg::SecRemoteOff, 0, true);
+        add(Msg::SecRoot { on: false }, 0, true);
+        add(Msg::SecRoot { on: true }, 0, true);
+        add(Msg::SecRootHint, 0, false);
+        add(Msg::SecRootEnableAsk, 0, false);
+        add(Msg::SecRootDisableAsk, 0, false);
+        add(Msg::SecRootOn, 0, true);
+        add(Msg::SecRootOff, 0, true);
+        add(Msg::SecRootRefused, 0, true);
         v
     }
 

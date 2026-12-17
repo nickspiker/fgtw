@@ -152,5 +152,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("ausschalten"),
         Msg::SecRemoteOn => o.write_str("Fernsteuerung ist an"),
         Msg::SecRemoteOff => o.write_str("Fernsteuerung ist aus"),
+        Msg::SecRoot { on } => o.write_str(if on { "Root für Fernbefehle: an" } else { "Root für Fernbefehle: aus" }),
+        Msg::SecRootHint => o.write_str("Lässt einen Befehl, den eines deiner anderen Geräte schickt, auf diesem Computer als Root laufen, wenn darin sudo steht. Beim Einschalten fragt dieser Computer einmal nach seinem Administratorpasswort, danach bleibt es gewährt. Jeder solche Befehl ist von dem Gerät signiert, das ihn geschickt hat, und nichts anderes auf diesem Computer bekommt Root."),
+        Msg::SecRootEnableAsk => o.write_str("Tippe dein Handle, um Root für Fernbefehle EINZUSCHALTEN. Dieser Computer fragt dann einmal nach seinem Administratorpasswort."),
+        Msg::SecRootDisableAsk => o.write_str("Tippe dein Handle, um Root für Fernbefehle auszuschalten:"),
+        Msg::SecRootOn => o.write_str("Root für Fernbefehle ist an"),
+        Msg::SecRootOff => o.write_str("Root für Fernbefehle ist aus"),
+        Msg::SecRootRefused => o.write_str("Dieser Computer hat Root nicht gewährt"),
     }
 }

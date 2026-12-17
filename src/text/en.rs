@@ -145,5 +145,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("disable"),
         Msg::SecRemoteOn => o.write_str("Remote control is on"),
         Msg::SecRemoteOff => o.write_str("Remote control is off"),
+        Msg::SecRoot { on } => o.write_str(if on { "root for remote commands: on" } else { "root for remote commands: off" }),
+        Msg::SecRootHint => o.write_str("Lets a command sent from one of your other devices run as root on this computer when it says sudo. Turning it on asks this computer for its administrator password once, and it stays granted after that. Each such command is signed by the device that sent it, and nothing else on this computer is given root."),
+        Msg::SecRootEnableAsk => o.write_str("Type your handle to turn root for remote commands ON. This computer then asks for its administrator password, once."),
+        Msg::SecRootDisableAsk => o.write_str("Type your handle to turn root for remote commands off:"),
+        Msg::SecRootOn => o.write_str("Root for remote commands is on"),
+        Msg::SecRootOff => o.write_str("Root for remote commands is off"),
+        Msg::SecRootRefused => o.write_str("This computer did not grant root"),
     }
 }

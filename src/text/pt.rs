@@ -145,5 +145,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("desativar"),
         Msg::SecRemoteOn => o.write_str("O controle remoto está ativado"),
         Msg::SecRemoteOff => o.write_str("O controle remoto está desativado"),
+        Msg::SecRoot { on } => o.write_str(if on { "root para comandos remotos: ativado" } else { "root para comandos remotos: desativado" }),
+        Msg::SecRootHint => o.write_str("Permite que um comando enviado de outro dos seus dispositivos rode como root neste computador quando ele diz sudo. Ao ativar, este computador pede a senha de administrador uma vez, e depois a permissão fica. Cada comando desses é assinado pelo dispositivo que o enviou, e nada mais neste computador recebe root."),
+        Msg::SecRootEnableAsk => o.write_str("Digite seu handle para ATIVAR root para comandos remotos. Este computador então pede a senha de administrador, uma vez."),
+        Msg::SecRootDisableAsk => o.write_str("Digite seu handle para desativar root para comandos remotos:"),
+        Msg::SecRootOn => o.write_str("Root para comandos remotos está ativado"),
+        Msg::SecRootOff => o.write_str("Root para comandos remotos está desativado"),
+        Msg::SecRootRefused => o.write_str("Este computador não concedeu root"),
     }
 }

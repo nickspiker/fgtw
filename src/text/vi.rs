@@ -145,5 +145,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("tắt"),
         Msg::SecRemoteOn => o.write_str("Điều khiển từ xa đang bật"),
         Msg::SecRemoteOff => o.write_str("Điều khiển từ xa đang tắt"),
+        Msg::SecRoot { on } => o.write_str(if on { "root cho lệnh từ xa: bật" } else { "root cho lệnh từ xa: tắt" }),
+        Msg::SecRootHint => o.write_str("Cho phép một lệnh gửi từ thiết bị khác của bạn chạy với quyền root trên máy tính này khi lệnh có sudo. Khi bật, máy tính này hỏi mật khẩu quản trị một lần, sau đó quyền được giữ nguyên. Mỗi lệnh như vậy được ký bởi thiết bị đã gửi nó, và không thứ gì khác trên máy tính này được cấp root."),
+        Msg::SecRootEnableAsk => o.write_str("Gõ handle của bạn để BẬT root cho lệnh từ xa. Sau đó máy tính này hỏi mật khẩu quản trị, một lần."),
+        Msg::SecRootDisableAsk => o.write_str("Gõ handle của bạn để tắt root cho lệnh từ xa:"),
+        Msg::SecRootOn => o.write_str("Root cho lệnh từ xa đang bật"),
+        Msg::SecRootOff => o.write_str("Root cho lệnh từ xa đang tắt"),
+        Msg::SecRootRefused => o.write_str("Máy tính này không cấp root"),
     }
 }

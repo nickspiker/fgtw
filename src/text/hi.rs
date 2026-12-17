@@ -146,5 +146,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("बंद करो"),
         Msg::SecRemoteOn => o.write_str("रिमोट कंट्रोल चालू है"),
         Msg::SecRemoteOff => o.write_str("रिमोट कंट्रोल बंद है"),
+        Msg::SecRoot { on } => o.write_str(if on { "रिमोट कमांड के लिए root: चालू" } else { "रिमोट कमांड के लिए root: बंद" }),
+        Msg::SecRootHint => o.write_str("तुम्हारे किसी दूसरे डिवाइस से भेजी गई कमांड में sudo हो तो उसे इस कंप्यूटर पर root के रूप में चलने देता है। चालू करते समय यह कंप्यूटर एक बार अपना एडमिनिस्ट्रेटर पासवर्ड माँगता है, और उसके बाद अनुमति बनी रहती है। ऐसी हर कमांड पर उसे भेजने वाले डिवाइस के हस्ताक्षर होते हैं, और इस कंप्यूटर पर किसी और चीज़ को root नहीं मिलता।"),
+        Msg::SecRootEnableAsk => o.write_str("रिमोट कमांड के लिए root चालू करने के लिए अपना हैंडल लिखो। फिर यह कंप्यूटर एक बार अपना एडमिनिस्ट्रेटर पासवर्ड माँगेगा।"),
+        Msg::SecRootDisableAsk => o.write_str("रिमोट कमांड के लिए root बंद करने के लिए अपना हैंडल लिखो:"),
+        Msg::SecRootOn => o.write_str("रिमोट कमांड के लिए root चालू है"),
+        Msg::SecRootOff => o.write_str("रिमोट कमांड के लिए root बंद है"),
+        Msg::SecRootRefused => o.write_str("इस कंप्यूटर ने root नहीं दिया"),
     }
 }

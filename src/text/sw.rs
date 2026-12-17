@@ -146,5 +146,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("zima"),
         Msg::SecRemoteOn => o.write_str("Udhibiti wa mbali umewashwa"),
         Msg::SecRemoteOff => o.write_str("Udhibiti wa mbali umezimwa"),
+        Msg::SecRoot { on } => o.write_str(if on { "root kwa amri za mbali: imewashwa" } else { "root kwa amri za mbali: imezimwa" }),
+        Msg::SecRootHint => o.write_str("Huruhusu amri iliyotumwa kutoka kwa kifaa chako kingine iendeshwe kama root kwenye kompyuta hii inaposema sudo. Ukiiwasha, kompyuta hii huomba nenosiri lake la msimamizi mara moja, na baada ya hapo ruhusa hubaki. Kila amri kama hiyo imetiwa sahihi na kifaa kilichoituma, na hakuna kitu kingine kwenye kompyuta hii kinachopewa root."),
+        Msg::SecRootEnableAsk => o.write_str("Andika handle yako ili KUWASHA root kwa amri za mbali. Kisha kompyuta hii itaomba nenosiri lake la msimamizi, mara moja."),
+        Msg::SecRootDisableAsk => o.write_str("Andika handle yako ili kuzima root kwa amri za mbali:"),
+        Msg::SecRootOn => o.write_str("Root kwa amri za mbali imewashwa"),
+        Msg::SecRootOff => o.write_str("Root kwa amri za mbali imezimwa"),
+        Msg::SecRootRefused => o.write_str("Kompyuta hii haikutoa root"),
     }
 }

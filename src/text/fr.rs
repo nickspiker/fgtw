@@ -154,5 +154,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("désactiver"),
         Msg::SecRemoteOn => o.write_str("Le contrôle à distance est activé"),
         Msg::SecRemoteOff => o.write_str("Le contrôle à distance est désactivé"),
+        Msg::SecRoot { on } => o.write_str(if on { "root pour les commandes à distance : activé" } else { "root pour les commandes à distance : désactivé" }),
+        Msg::SecRootHint => o.write_str("Permet à une commande envoyée depuis un de tes autres appareils de s'exécuter en root sur cet ordinateur quand elle dit sudo. À l'activation, cet ordinateur demande son mot de passe administrateur une fois, puis l'accord reste. Chacune de ces commandes est signée par l'appareil qui l'a envoyée, et rien d'autre sur cet ordinateur ne reçoit root."),
+        Msg::SecRootEnableAsk => o.write_str("Écris ton handle pour ACTIVER root pour les commandes à distance. Cet ordinateur demande alors son mot de passe administrateur, une fois."),
+        Msg::SecRootDisableAsk => o.write_str("Écris ton handle pour désactiver root pour les commandes à distance :"),
+        Msg::SecRootOn => o.write_str("Root pour les commandes à distance est activé"),
+        Msg::SecRootOff => o.write_str("Root pour les commandes à distance est désactivé"),
+        Msg::SecRootRefused => o.write_str("Cet ordinateur n'a pas accordé root"),
     }
 }

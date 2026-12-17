@@ -146,5 +146,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecDisable => o.write_str("kapat"),
         Msg::SecRemoteOn => o.write_str("Uzaktan kontrol açık"),
         Msg::SecRemoteOff => o.write_str("Uzaktan kontrol kapalı"),
+        Msg::SecRoot { on } => o.write_str(if on { "uzak komutlar için root: açık" } else { "uzak komutlar için root: kapalı" }),
+        Msg::SecRootHint => o.write_str("Diğer cihazlarından birinden gönderilen bir komutun, içinde sudo geçtiğinde bu bilgisayarda root olarak çalışmasına izin verir. Açarken bu bilgisayar yönetici parolasını bir kez sorar, sonrasında izin kalır. Böyle her komut onu gönderen cihaz tarafından imzalanır ve bu bilgisayarda başka hiçbir şeye root verilmez."),
+        Msg::SecRootEnableAsk => o.write_str("Uzak komutlar için root'u AÇMAK için handle'ını yaz. Ardından bu bilgisayar yönetici parolasını bir kez sorar."),
+        Msg::SecRootDisableAsk => o.write_str("Uzak komutlar için root'u kapatmak için handle'ını yaz:"),
+        Msg::SecRootOn => o.write_str("Uzak komutlar için root açık"),
+        Msg::SecRootOff => o.write_str("Uzak komutlar için root kapalı"),
+        Msg::SecRootRefused => o.write_str("Bu bilgisayar root vermedi"),
     }
 }
