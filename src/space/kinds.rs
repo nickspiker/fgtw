@@ -199,7 +199,7 @@ pub const CHOSEN_PERSON: Kind = Kind {
 pub const NUMBER_BASE: Kind = Kind {
     what: "number base",
     id_parts: &[FLEET],
-    value_parts: &[p("tatau's code: 10 arabic, 12 DMS, 16 hexadecimal, G#8C DLS", "u")],
+    value_parts: &[p("tatau's code: 10 arabic, 12 DMS, 16 hexadecimal", "u")],
     reads: "u8",
 };
 

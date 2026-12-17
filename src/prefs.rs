@@ -2,7 +2,7 @@
 //!
 //! - **Whose:** the person's, the same on every device of theirs that follows them. Settings flow identity to device only: a device follows these, and nothing reads a device's own setting back into them.
 //! - **The kinds** are the registry's ([`crate::space::kinds`]): "language", "number base", "image viewer HDR highlight rolloff", "image viewer frame info panel", each resolved under the person's kind key, which every reader and writer here takes ([`crate::space::kind_key`] of the fleet key).
-//! - **The number base**: tatau's code as a VSF `u` (10 arabic, 12 DMS, 16 hexadecimal, G#8C DLS; [`BASES`]), read width-agnostic. An app with fewer bases maps them (Photon's one dozenal form takes both 12 and G#8C).
+//! - **The number base**: tatau's code as a VSF `u` (10 arabic, 12 DMS, 16 hexadecimal; [`BASES`]), read width-agnostic. G#8C was DLS, the dozenal linear base, until 2026-12-16 (owner: "that should go so we then have DMS, Arabic and hex"): it is no base now, and a space still holding it reads as none.
 //! - **The language**: its ISO 639-3 code as a VSF `wl`, no script or region.
 //! - **The image viewer's two switches** (owner, 2026-12-01, for the Opsin crate): HDR highlight rolloff, off while unset, and the frame info panel, on while unset, each a VSF `u0`.
 //! - **The id** of every one is the fleet's scope ([`FLEET`]): one choice for the person.
@@ -17,8 +17,8 @@ use crate::space::Space;
 
 /// The fleet's scope: the id of a fact that is one choice for the whole person (32 zero bytes, as ferros_space's).
 pub const FLEET: [u8; 32] = [0; 32];
-/// The number bases a person may choose, tatau's codes (Code/tatau `Base`): arabic, DMS, hexadecimal, DLS.
-pub const BASES: [u8; 4] = [10, 12, 16, 0x8C];
+/// The number bases a person may choose, tatau's codes (Code/tatau `Base`): arabic, DMS, hexadecimal.
+pub const BASES: [u8; 3] = [10, 12, 16];
 
 /// The id every fact here is kept under.
 pub fn fleet_id() -> Vec<VsfType> {
@@ -142,11 +142,12 @@ mod tests {
         let k = kk();
         let mut a = Space::new();
         assert_eq!(base(&a, &k), None);
-        assert!(set_base(&mut a, &k, &PRO, 0x8C, 2000));
-        assert!(!set_base(&mut a, &k, &PRO, 0x8C, 2001), "the same choice changes nothing");
+        assert!(set_base(&mut a, &k, &PRO, 10, 2000));
+        assert!(!set_base(&mut a, &k, &PRO, 10, 2001), "the same choice changes nothing");
         assert!(!set_base(&mut a, &k, &PRO, 8, 2002), "not a base");
+        assert!(!set_base(&mut a, &k, &PRO, 0x8C, 2003), "DLS is no base since 2026-12-16");
         let mut b = hand_over(&a);
-        assert_eq!(base(&b, &k), Some(0x8C));
+        assert_eq!(base(&b, &k), Some(10));
         assert!(set_base(&mut b, &k, &OTHER, 16, 1500));
         a.merge(hand_over(&b));
         assert_eq!(base(&a, &k), Some(16));
