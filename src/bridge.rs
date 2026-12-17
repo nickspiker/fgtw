@@ -680,6 +680,8 @@ impl WhereRefusal {
 pub enum WhereReply {
     /// The sibling's address set, verified under its own key (and asked-for: the record is the asked device's), and the holder's hint.
     Found { set: crate::client::DeviceSet, hint: Option<core::net::SocketAddr> },
+    /// Only the path the holder has proven now, unsigned: a holder that keeps no signed set for the sibling (Photon until it keeps one per sibling). Safe to dial: whoever answers there still proves the device in the fleet handshake.
+    Hint(core::net::SocketAddr),
     Refused(WhereRefusal),
 }
 
@@ -727,16 +729,29 @@ pub fn where_answer(rec: &crate::phonebook::Record, eggs: &[u8], set: &[u8], hin
     s.add_field("eggs", VsfType::v(b'r', eggs.to_vec()));
     s.add_field("set", VsfType::v(b'r', set.to_vec()));
     if let Some(h) = hint {
-        s.add_field(
-            "hint",
-            match h.ip() {
-                core::net::IpAddr::V4(v4) => VsfType::ni(v4.octets()),
-                core::net::IpAddr::V6(v6) => VsfType::nj(v6.octets()),
-            },
-        );
-        s.add_field("hint_port", VsfType::np(h.port()));
+        add_hint(&mut s, h);
     }
     where_doc(s)
+}
+
+/// The holder's answer when it holds no signed set for the sibling, only the path it has proven to it now.
+#[cfg(feature = "client")]
+pub fn where_answer_hint(hint: core::net::SocketAddr) -> Result<Vec<u8>, String> {
+    let mut s = vsf::VsfSection::new(WHERE_ANSWER);
+    add_hint(&mut s, hint);
+    where_doc(s)
+}
+
+#[cfg(feature = "client")]
+fn add_hint(s: &mut vsf::VsfSection, h: core::net::SocketAddr) {
+    s.add_field(
+        "hint",
+        match h.ip() {
+            core::net::IpAddr::V4(v4) => VsfType::ni(v4.octets()),
+            core::net::IpAddr::V6(v6) => VsfType::nj(v6.octets()),
+        },
+    );
+    s.add_field("hint_port", VsfType::np(h.port()));
 }
 
 /// The holder's refusal.
@@ -772,6 +787,14 @@ pub fn where_read_answer(bytes: &[u8], asked: &[u8; 32]) -> Result<WhereReply, S
         };
         return WhereRefusal::from_code(code).map(WhereReply::Refused).ok_or_else(|| "where answer: unknown refusal".into());
     }
+    let hint = match (first("hint"), first("hint_port")) {
+        (Some(VsfType::ni(b)), Some(VsfType::np(p))) => Some(core::net::SocketAddr::new(core::net::IpAddr::from(b), p)),
+        (Some(VsfType::nj(b)), Some(VsfType::np(p))) => Some(core::net::SocketAddr::new(core::net::IpAddr::from(b), p)),
+        _ => None,
+    };
+    if first("rec").is_none() {
+        return hint.map(WhereReply::Hint).ok_or_else(|| "where answer: neither a set nor a hint".into());
+    }
     let bytes_of = |name: &str| match first(name) {
         Some(VsfType::v(_, b)) => Ok(b),
         _ => Err(alloc::format!("where answer: no {name}")),
@@ -792,11 +815,6 @@ pub fn where_read_answer(bytes: &[u8], asked: &[u8; 32]) -> Result<WhereReply, S
         return Err("where answer: the set record does not verify".into());
     }
     let addrs = crate::phonebook::address_set_entries(&set).ok_or("where answer: the set does not parse")?;
-    let hint = match (first("hint"), first("hint_port")) {
-        (Some(VsfType::ni(b)), Some(VsfType::np(p))) => Some(core::net::SocketAddr::new(core::net::IpAddr::from(b), p)),
-        (Some(VsfType::nj(b)), Some(VsfType::np(p))) => Some(core::net::SocketAddr::new(core::net::IpAddr::from(b), p)),
-        _ => None,
-    };
     Ok(WhereReply::Found { set: crate::client::DeviceSet { device: *asked, published: rec.epoch(), addrs }, hint })
 }
 
@@ -1120,7 +1138,7 @@ mod where_tests {
                 assert_eq!(set.addrs.len(), 2);
                 assert_eq!(h, Some(hint));
             }
-            WhereReply::Refused(r) => panic!("refused {r:?}"),
+            other => panic!("not found: {}", matches!(other, WhereReply::Hint(_))),
         }
         // The same answer about another device is refused: a holder cannot redirect the asker with someone else's valid record.
         assert!(where_read_answer(&answer, &[9u8; 32]).is_err());
@@ -1131,13 +1149,23 @@ mod where_tests {
         assert!(where_read_answer(&where_answer(&rec, &eggs, &bent, None).unwrap(), &me).is_err());
     }
 
+    /// A holder with only a proven path answers with the hint alone, and it reads back as that.
+    #[test]
+    fn a_hint_only_answer_reads_back() {
+        let hint = sa("97.46.103.153:4383");
+        match where_read_answer(&where_answer_hint(hint).unwrap(), &[1u8; 32]).unwrap() {
+            WhereReply::Hint(h) => assert_eq!(h, hint),
+            _ => panic!("not a hint"),
+        }
+    }
+
     /// A refusal reads back as its typed reason.
     #[test]
     fn a_refusal_reads_back_typed() {
         for r in [WhereRefusal::NotAttested, WhereRefusal::NotASibling, WhereRefusal::Unknown] {
             match where_read_answer(&where_refuse(r).unwrap(), &[1u8; 32]).unwrap() {
                 WhereReply::Refused(got) => assert_eq!(got, r),
-                WhereReply::Found { .. } => panic!("found"),
+                _ => panic!("not a refusal"),
             }
         }
     }
