@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn reads_the_person_key_and_nothing_else() {
-        let key = person::mint(&[&[7u8; 32], &[8u8; 32]]).unwrap();
+        let key = [7; 32];
         let (id, value) = sealed_fact(&key, 100);
         let [a, b] = two_settings();
         let doc = v0_doc(&[a, V0 { kind: 255, id: id.clone(), value: value.clone(), updated: 150, by: SIB, gone: false }, b]);
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn the_conversion_carries_the_key_with_its_old_stamp() {
-        let key = person::mint(&[&[7u8; 32], &[8u8; 32]]).unwrap();
+        let key = [7; 32];
         let (id, value) = sealed_fact(&key, 100);
         let [a, b] = two_settings();
         let doc = v0_doc(&[a, V0 { kind: 255, id, value, updated: 150, by: SIB, gone: false }, b]);
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_version_one_document_is_refused() {
-        let key = person::mint(&[&[7u8; 32], &[8u8; 32]]).unwrap();
+        let key = [7; 32];
         let mut s = Space::new();
         person::put(&mut s, &key, 100, &HP, &FK, &ME, 100).unwrap();
         let doc = s.to_doc(101).unwrap();
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn no_person_key_yields_an_empty_space() {
-        let key = person::mint(&[&[7u8; 32], &[8u8; 32]]).unwrap();
+        let key = [7; 32];
         let (id, _) = sealed_fact(&key, 100);
         let [a, b] = two_settings();
         let kk = crate::space::kind_key(&FK);
@@ -213,7 +213,7 @@ mod tests {
     /// The merge consequence as `convert_v0` documents it: two devices converting one copy agree byte for byte, and a key minted meanwhile elsewhere loses to the carried one by its later mint stamp, though written later.
     #[test]
     fn conversions_agree_and_a_later_mint_loses() {
-        let key = person::mint(&[&[7u8; 32], &[8u8; 32]]).unwrap();
+        let key = [7; 32];
         let (id, value) = sealed_fact(&key, 100);
         let doc = v0_doc(&[V0 { kind: 255, id, value, updated: 150, by: SIB, gone: false }]);
         let kk = crate::space::kind_key(&FK);
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(a.digest(), b.digest());
         assert!(!a.merge(b));
         // A device that joined version 1 with none minted its own, written long after.
-        let other = person::mint(&[&[9u8; 32], &[10u8; 32]]).unwrap();
+        let other = [9; 32];
         let mut c = Space::new();
         person::put(&mut c, &other, 1 << 30, &HP, &FK, &ME, 1 << 30).unwrap();
         a.merge(c);
