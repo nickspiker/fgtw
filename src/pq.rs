@@ -31,6 +31,8 @@ fn pubkey_len(scheme_tag: u8) -> Option<usize> {
         scheme::ED25519 => Some(32),
         scheme::FALCON512 => Some(fn_dsa_vrfy::vrfy_key_size(fn_dsa_vrfy::FN_DSA_LOGN_512)),
         scheme::SPHINCS_PLUS => Some(fips205::slh_dsa_sha2_128s::PK_LEN),
+        // Falcon-512's key, byte for byte in shape; what differs is the signer, and the tag says which.
+        scheme::FN_DSA_512_SPIRIX => Some(fn_dsa_vrfy::vrfy_key_size(fn_dsa_vrfy::FN_DSA_LOGN_512)),
         _ => None,
     }
 }
@@ -45,14 +47,22 @@ pub struct KeyBundle {
 
 impl KeyBundle {
     /// Build from `(scheme, pubkey)` pairs. Sorts by scheme; rejects duplicates, unknown schemes, wrong-length keys, and a bundle without Ed25519.
-    pub fn new(mut keys: Vec<(u8, Vec<u8>)>) -> Result<Self, &'static str> {
+    /// The schemes are the chain's ([`scheme::MASK_KNOWN`]): every door a fleet op, a binding or a fan-out comes thru builds its bundles here, so a key of a scheme the chain does not know makes the document malformed on every build alike.
+    pub fn new(keys: Vec<(u8, Vec<u8>)>) -> Result<Self, &'static str> {
+        Self::new_within(keys, scheme::MASK_KNOWN)
+    }
+
+    /// [`new`](Self::new) for a bundle that is not a chain's: `allowed` names the schemes it may hold (a pinned release bundle with the Spirix lattice key, [`scheme::MASK_SPIRIX`]).
+    pub fn new_within(mut keys: Vec<(u8, Vec<u8>)>, allowed: scheme::Mask) -> Result<Self, &'static str> {
         keys.sort_by_key(|(s, _)| *s);
         if keys.windows(2).any(|w| w[0].0 == w[1].0) {
             return Err("key bundle: duplicate scheme");
         }
         for (s, k) in &keys {
             match pubkey_len(*s) {
-                Some(n) if n == k.len() => {}
+                // A scheme `pubkey_len` knows is below 16, so the shift is in range.
+                Some(n) if n == k.len() && scheme::covers(allowed, 1 << *s) => {}
+                Some(n) if n == k.len() => return Err("key bundle: a scheme this bundle may not hold"),
                 Some(_) => return Err("key bundle: wrong key length for scheme"),
                 None => return Err("key bundle: unknown scheme"),
             }
@@ -106,6 +116,11 @@ impl KeyBundle {
 
     /// Inverse of [`to_bytes`](Self::to_bytes), with every validation [`new`](Self::new) applies. Trailing bytes are an error — a bundle is never a prefix of something else.
     pub fn from_bytes(b: &[u8]) -> Result<Self, &'static str> {
+        Self::from_bytes_within(b, scheme::MASK_KNOWN)
+    }
+
+    /// [`from_bytes`](Self::from_bytes) for a bundle that is not a chain's, holding only schemes in `allowed` ([`new_within`](Self::new_within)).
+    pub fn from_bytes_within(b: &[u8], allowed: scheme::Mask) -> Result<Self, &'static str> {
         let Some((&count, mut rest)) = b.split_first() else {
             return Err("key bundle: empty");
         };
@@ -128,7 +143,7 @@ impl KeyBundle {
         if !rest.is_empty() {
             return Err("key bundle: trailing bytes");
         }
-        Self::new(keys)
+        Self::new_within(keys, allowed)
     }
 }
 
@@ -145,7 +160,8 @@ pub fn verify_egg(scheme_tag: u8, pubkey: &[u8], msg: &[u8], sig: &[u8]) -> bool
             // verify_strict (security audit VSF-14): it refuses a small-order key and a non-canonical R, the malleable forms plain verify lets thru; an honest key and signature always pass both.
             vk.verify_strict(msg, &Signature::from_bytes(&sig_arr)).is_ok()
         }
-        scheme::FALCON512 => {
+        // One verifier reads both lattice schemes (integer arithmetic only); the tag keeps their keys apart, since a key signed with by both signers gives away a short vector of its lattice.
+        scheme::FALCON512 | scheme::FN_DSA_512_SPIRIX => {
             use fn_dsa_vrfy::{VerifyingKey, VerifyingKey512, DOMAIN_NONE, HASH_ID_RAW};
             let Some(vk) = VerifyingKey512::decode(pubkey) else { return false };
             vk.verify(sig, &DOMAIN_NONE, &HASH_ID_RAW, msg)
@@ -187,7 +203,7 @@ pub const ENVELOPE_TIER: scheme::Mask = scheme::MASK_BASE | (1 << scheme::FALCON
 pub fn sig_len(scheme_tag: u8) -> Option<usize> {
     match scheme_tag {
         scheme::ED25519 => Some(64),
-        scheme::FALCON512 => Some(fn_dsa_vrfy::signature_size(fn_dsa_vrfy::FN_DSA_LOGN_512)),
+        scheme::FALCON512 | scheme::FN_DSA_512_SPIRIX => Some(fn_dsa_vrfy::signature_size(fn_dsa_vrfy::FN_DSA_LOGN_512)),
         scheme::SPHINCS_PLUS => Some(fips205::slh_dsa_sha2_128s::SIG_LEN),
         _ => None,
     }
@@ -584,6 +600,42 @@ mod tests {
         let short = sign_envelope(unsigned2, bare).unwrap();
         assert!(verify_envelope(&short, &a.public(), scheme::MASK_BASE).is_ok());
         assert!(verify_envelope(&short, &a.public(), ENVELOPE_TIER).is_err());
+    }
+
+    /// Scheme 3 verifies with Falcon-512's verifier, a bundle may hold its key only where the caller allows it, and an egg of one lattice scheme never stands in for the other.
+    #[cfg(feature = "client")]
+    #[test]
+    fn the_spirix_lattice_scheme_verifies_and_stays_out_of_the_chain() {
+        let a = SigningBundle::derive(b"machine-fingerprint-A");
+        let msg = b"a release's file hash";
+        let eggs = a.eggs(msg, scheme::MASK_ALL);
+        let public = a.public();
+        // The verifier is one: a lattice signature over this message under this key is a valid scheme 3 egg once tagged so (the Spirix signer's are checked in its own crate).
+        let lattice_key = public.pubkey(scheme::FALCON512).unwrap().to_vec();
+        let lattice_sig = eggs.iter().find(|e| e.scheme == scheme::FALCON512).unwrap().sig.clone();
+        assert!(verify_egg(scheme::FN_DSA_512_SPIRIX, &lattice_key, msg, &lattice_sig));
+        assert!(!verify_egg(scheme::FN_DSA_512_SPIRIX, &lattice_key, b"another message", &lattice_sig));
+        assert_eq!(sig_len(scheme::FN_DSA_512_SPIRIX), sig_len(scheme::FALCON512));
+
+        let keys = |lattice: u8| alloc::vec![
+            (scheme::ED25519, public.pubkey(scheme::ED25519).unwrap().to_vec()),
+            (lattice, lattice_key.clone()),
+            (scheme::SPHINCS_PLUS, public.pubkey(scheme::SPHINCS_PLUS).unwrap().to_vec()),
+        ];
+        // The chain's doors refuse the key; a release bundle that names the scheme holds it and round-trips.
+        assert!(KeyBundle::new(keys(scheme::FN_DSA_512_SPIRIX)).is_err());
+        let release = KeyBundle::new_within(keys(scheme::FN_DSA_512_SPIRIX), scheme::MASK_SPIRIX).unwrap();
+        assert_eq!(release.mask(), scheme::MASK_SPIRIX);
+        assert!(KeyBundle::from_bytes(&release.to_bytes()).is_err());
+        assert_eq!(KeyBundle::from_bytes_within(&release.to_bytes(), scheme::MASK_SPIRIX).unwrap(), release);
+        assert!(KeyBundle::new_within(keys(scheme::FALCON512), scheme::MASK_SPIRIX).is_err(), "and holds nothing outside what it names");
+
+        // Three eggs, the lattice one tagged scheme 3, satisfy the Spirix mask against that bundle; the same three tagged Falcon do not.
+        let spirix: Vec<Egg> = eggs.iter().map(|e| Egg { scheme: if e.scheme == scheme::FALCON512 { scheme::FN_DSA_512_SPIRIX } else { e.scheme }, sig: e.sig.clone() }).collect();
+        assert!(verify_eggs(&spirix, &release, msg, scheme::MASK_SPIRIX));
+        assert!(!verify_eggs(&eggs, &release, msg, scheme::MASK_SPIRIX));
+        assert!(!verify_eggs(&spirix, &public, msg, scheme::MASK_ALL));
+        assert_eq!(reserve_eggs(scheme::MASK_SPIRIX).len(), 3);
     }
 
     #[cfg(feature = "client")]

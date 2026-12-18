@@ -54,6 +54,13 @@ pub mod scheme {
     /// The mask every device satisfies unconditionally — its device key IS an Ed25519 key, so a member that has declared nothing still honestly has this much.
     pub const MASK_BASE: Mask = 1 << ED25519;
 
+    /// Lattice family again, the signer's arithmetic in Spirix (vsf 0.11.4): Falcon-512's sizes and its verifier, a scheme of its own because a key must never be signed with by both signers.
+    /// NOT A CHAIN SCHEME YET: it is outside [`MASK_KNOWN`], so no fleet op, binding or fan-out may carry a key of it; a release bundle may ([`crate::pq::KeyBundle::from_bytes_within`]).
+    pub const FN_DSA_512_SPIRIX: u8 = vsf::eggs::SCHEME_FN_DSA_512_SPIRIX;
+
+    /// The three families with the Spirix signer as the lattice one (owner via the ferros session, 2026-12-18: "Three sigs on release builds, let's use the new spirix falcon").
+    pub const MASK_SPIRIX: Mask = (1 << ED25519) | (1 << FN_DSA_512_SPIRIX) | (1 << SPHINCS_PLUS);
+
     /// All three families. What a fully-upgraded fleet reaches.
     pub const MASK_ALL: Mask = (1 << ED25519) | (1 << FALCON512) | (1 << SPHINCS_PLUS);
 
