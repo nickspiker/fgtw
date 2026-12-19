@@ -125,6 +125,8 @@ pub mod bridge;
 /// The one source of truth shared by the worker (verify) and clients (fetch-then-sign).
 pub mod fleet;
 
+/// The mint claim: a new chain's founder says it replaces an older chain for the same handle with no device of the older one signing, the evidence the two chains give, and an older device's objection (photon docs/identity-anchor.md).
+pub mod mint;
 /// The attest verdict — resume, join, mint or wait, from every chain this device can see (its own, its LAN peers', the seed's); one pure function so every client decides identically.
 pub mod attest;
 /// Multi-scheme signing: key bundles, scheme-dispatched verification (base), and the deterministic signing side (`client`). The worker verifies three-egg chains with this.
