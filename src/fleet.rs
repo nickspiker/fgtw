@@ -1048,6 +1048,20 @@ impl MembershipBlob {
             .and_then(|f| f.bundles.into_iter().find(|(d, _)| d == device).map(|(_, b)| b))
     }
 
+    /// Every device the chain holds a declared bundle for, with that bundle, departed devices included: what a reader that keeps the chain checks each device's signatures against, read in one fold.
+    pub fn bundles(&self) -> Result<Vec<([u8; 32], crate::pq::KeyBundle)>, FoldError> {
+        self.fold_inner().map(|f| {
+            // A device's bundle is its first entry in the fold's list ([`declared_bundle`](Self::declared_bundle) reads it the same way).
+            let mut out: Vec<([u8; 32], crate::pq::KeyBundle)> = Vec::new();
+            for (device, bundle) in f.bundles {
+                if !out.iter().any(|(d, _)| *d == device) {
+                    out.push((device, bundle));
+                }
+            }
+            out
+        })
+    }
+
     /// Which schemes the chain knows `device` can sign with — its declared bundle's mask, or Ed25519 alone if it has never declared. What a builder signs the device's next op under. Falls back to Ed25519 on a chain that does not fold, which then fails at the fold anyway.
     pub fn declared_mask(&self, device: &[u8; 32]) -> scheme::Mask {
         self.fold_inner()
