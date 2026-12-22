@@ -14,13 +14,25 @@
 use crate::fleet::{Anchor, Egg, MembershipBlob};
 use crate::pq::{self, FleetSigner, KeyBundle};
 use alloc::vec::Vec;
-use vsf::file_format::{VsfField, VsfHeader, VsfSection};
+use vsf::file_format::{VsfField, VsfSection};
 use vsf::VsfType;
 
 /// The claim document's section name.
 pub const CLAIM: &str = "mint_claim";
 /// The objection document's section name.
 pub const OBJECTION: &str = "mint_objection";
+/// The withdrawal document's section name.
+pub const WITHDRAWAL: &str = "mint_withdrawal";
+
+/// WHERE A CLAIMED CHAIN LIVES (the owner, 2026-12-22): its own address, from the handle and its own genesis, used wherever the handle proof would name a place to keep something.
+/// fgtw.org keeps both chains and never picks, so the older chain holds every place the handle proof names and the newer one needs places of its own: its chain, fan-out, fleet state, space, inbox, bells and phonebook rows.
+/// A chain nobody claimed against lives at its handle proof as it always has; this is for the newer chain of a kept claim alone.
+pub fn address(handle_proof: &[u8; 32], genesis: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("fgtw mint claimed chain address v0");
+    h.update(handle_proof);
+    h.update(genesis);
+    *h.finalize().as_bytes()
+}
 
 /// Why a claim or an objection is not one. Facts only: none of these is a judgement of who the person is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +61,7 @@ pub enum Refusal {
 }
 
 /// A mint claim as read off the wire: what its founder signed, proved against nothing yet ([`weigh`] does that).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Claim {
     /// The handle both chains are for.
     pub handle_proof: [u8; 32],
@@ -68,6 +80,9 @@ pub struct Claim {
     /// The blinded custodian knocks, fixed in the one claim so a second guess at the list is a second claim. Empty until custodians are built.
     pub knocks: Vec<[u8; 32]>,
     pub eggs: Vec<Egg>,
+    /// The newer chain as its founder held it when it claimed, carried so the claim can be weighed by anyone who holds the older chain and nothing else.
+    /// Not under the signature and it need not be: the signed genesis hash fixes its first op, and every later op is signed by a member the ones before it admitted.
+    pub chain: MembershipBlob,
 }
 
 /// What the two chains say about a claim that [`weigh`] did not refuse: the evidence a friend is shown, none of it a verdict.
@@ -103,6 +118,13 @@ fn digest(handle_proof: &[u8; 32], old: &[u8; 32], tip: &[u8; 32], new: &[u8; 32
     *h.finalize().as_bytes()
 }
 
+fn withdrawal_digest(claim: &[u8; 32], time: i64) -> [u8; 32] {
+    let mut h = blake3::Hasher::new_derive_key("fgtw mint withdrawal v0");
+    h.update(claim);
+    h.update(&time.to_le_bytes());
+    *h.finalize().as_bytes()
+}
+
 fn objection_digest(claim: &[u8; 32], device: &[u8; 32], time: i64) -> [u8; 32] {
     let mut h = blake3::Hasher::new_derive_key("fgtw mint objection v0");
     h.update(claim);
@@ -112,11 +134,12 @@ fn objection_digest(claim: &[u8; 32], device: &[u8; 32], time: i64) -> [u8; 32] 
 }
 
 fn doc(section: VsfSection, time: i64) -> Result<Vec<u8>, Refusal> {
-    vsf::VsfBuilder::new().creation_time_oscillations(time).provenance_only().add_section_direct(section).build().map_err(|_| Refusal::BadDocument)
+    // The default build, as a chain's: it carries the hashes `read_verified` checks, which a provenance-only document does not.
+    vsf::VsfBuilder::new().creation_time_oscillations(time).add_section_direct(section).build().map_err(|_| Refusal::BadDocument)
 }
 
 fn section(bytes: &[u8], name: &str) -> Result<VsfSection, Refusal> {
-    let (header, end) = VsfHeader::decode(bytes).map_err(|_| Refusal::BadDocument)?;
+    let (header, end) = vsf::verification::read_verified(bytes, None).map_err(|_| Refusal::BadDocument)?;
     let s = header.primary_section(bytes, end).map_err(|_| Refusal::BadDocument)?;
     if s.name == name {
         Ok(s)
@@ -173,7 +196,7 @@ pub fn claim(signer: &impl FleetSigner, old: &MembershipBlob, new: &MembershipBl
     let handle_proof = old.handle_proof().ok_or(Refusal::OldChain)?;
     let (old_hash, new_hash) = (old.genesis_hash().ok_or(Refusal::OldChain)?, new.genesis_hash().ok_or(Refusal::NewChain)?);
     let founder = signer.keypair().public.to_bytes();
-    let c = Claim { handle_proof, old: old_hash, tip: old.head(), new: new_hash, founder, lost, time, knocks, eggs: Vec::new() };
+    let c = Claim { handle_proof, old: old_hash, tip: old.head(), new: new_hash, founder, lost, time, knocks, eggs: Vec::new(), chain: new.clone() };
     let c = Claim { eggs: signer.eggs(&c.id(), new.declared_mask(&founder)), ..c };
     weigh(&c, old, new)?;
     c.to_vsf_bytes()
@@ -203,12 +226,26 @@ impl Claim {
             s.fields.push(VsfField::with_values("knock", self.knocks.iter().map(|k| VsfType::hb(k.to_vec())).collect()));
         }
         s.add_field("eggs", VsfType::ge(pq::eggs_to_bytes(&self.eggs)));
+        for op in &self.chain.ops {
+            s.add_field_multi("op", crate::fleet::op_field_values(op));
+        }
         doc(s, self.time)
     }
 
     /// Read a claim. Proves only that it is a well-formed claim document; [`weigh`] proves the rest.
     pub fn from_vsf_bytes(bytes: &[u8]) -> Result<Claim, Refusal> {
+        // WHY/PROOF: a claim is a stranger's bytes and carries a whole chain, so it is held to a chain's caps (security audit FGTW-04); without them one document could make its reader parse without end.
+        if bytes.len() > crate::fleet::CHAIN_BYTES_MAX {
+            return Err(Refusal::BadDocument);
+        }
         let s = section(bytes, CLAIM)?;
+        let mut chain = MembershipBlob::default();
+        for field in s.get_fields("op") {
+            if chain.ops.len() == crate::fleet::CHAIN_OPS_MAX {
+                return Err(Refusal::BadDocument);
+            }
+            chain.ops.push(crate::fleet::parse_op(&field.values).map_err(|_| Refusal::BadDocument)?);
+        }
         let lost = match (s.get_field("lostk").and_then(|f| f.values.first()), s.get_field("lost").and_then(|f| f.values.first())) {
             (None, None) => Anchor::None,
             (Some(k), Some(b)) => {
@@ -242,6 +279,7 @@ impl Claim {
             time: field_time(&s, "t")?,
             knocks,
             eggs: field_eggs(&s, "eggs")?,
+            chain,
         })
     }
 }
@@ -280,6 +318,44 @@ pub fn weigh(c: &Claim, old: &MembershipBlob, new: &MembershipBlob) -> Result<Ev
     Ok(Evidence { id: c.id(), anchor, same_hardware, moved: old.head() != c.tip, knocks: c.knocks.len() })
 }
 
+/// What a withdrawal or an objection says of itself before anything is proved: the handle it is filed under, and the claim it names.
+/// For the keeper to find the claim by; [`withdraws`] and [`objects`] prove the rest.
+pub fn filed(bytes: &[u8], kind: &str) -> Result<([u8; 32], [u8; 32]), Refusal> {
+    let s = section(bytes, kind)?;
+    Ok((field32(&s, "hp")?, field32(&s, "claim")?))
+}
+
+/// THE FOUNDER WITHDRAWS its claim: its signature, with every egg the newer chain declares for it, over the claim's identity.
+/// The one way a claim leaves fgtw.org short of its handle being purged; none leaves for its age.
+pub fn withdrawal(signer: &impl FleetSigner, new: &MembershipBlob, claim: &[u8; 32], time: i64) -> Result<Vec<u8>, Refusal> {
+    let founder = signer.keypair().public.to_bytes();
+    let eggs = signer.eggs(&withdrawal_digest(claim, time), new.declared_mask(&founder));
+    let mut s = VsfSection::new(WITHDRAWAL);
+    // Where the keeper finds the claim; the signature is over the claim's identity, which already fixes both.
+    s.add_field("hp", VsfType::hP(new.handle_proof().ok_or(Refusal::NewChain)?.to_vec()));
+    s.add_field("new", VsfType::hb(new.genesis_hash().ok_or(Refusal::NewChain)?.to_vec()));
+    s.add_field("claim", VsfType::hb(claim.to_vec()));
+    s.add_field("t", VsfType::e(vsf::types::EtType::e6(time)));
+    s.add_field("eggs", VsfType::ge(pq::eggs_to_bytes(&eggs)));
+    doc(s, time)
+}
+
+/// Read a withdrawal and prove it against the claim it names and the newer chain as it now stands: when the founder said so.
+/// The founder is the claim's, proved by the bundle the newer chain holds for it even after that chain has locked it or let it go: a claim's maker may always take it back.
+pub fn withdraws(bytes: &[u8], c: &Claim, new: &MembershipBlob) -> Result<i64, Refusal> {
+    let s = section(bytes, WITHDRAWAL)?;
+    let (named, time, eggs) = (field32(&s, "claim")?, field_time(&s, "t")?, field_eggs(&s, "eggs")?);
+    if named != c.id() || new.genesis_hash() != Some(c.new) {
+        return Err(Refusal::OtherChains);
+    }
+    let (_, floor) = new.fold_full().map_err(|_| Refusal::NewChain)?;
+    let bundle = new.declared_bundle(&c.founder).unwrap_or_else(|| KeyBundle::ed25519_only(&c.founder));
+    if !pq::verify_eggs(&eggs, &bundle, &withdrawal_digest(&named, time), floor) {
+        return Err(Refusal::BadSignature);
+    }
+    Ok(time)
+}
+
 /// A DEVICE STILL IN THE OLDER CHAIN OBJECTS to a claim: its signature, with every egg that chain declares for it, over the claim's identity.
 /// The embedding has the person prove the handle on that device first (rule 6, "challenge on claim"); this is what the proof lets the device say.
 /// It is also how a device found before the last signature withdraws the claim made in its absence.
@@ -288,6 +364,8 @@ pub fn objection(signer: &impl FleetSigner, old: &MembershipBlob, claim: &[u8; 3
     signer_bundle(old, &device).ok_or(Refusal::NotMember)?;
     let eggs = signer.eggs(&objection_digest(claim, &device, time), old.declared_mask(&device));
     let mut s = VsfSection::new(OBJECTION);
+    // Where the keeper finds the claim; the signature is over the claim's identity, which already fixes it.
+    s.add_field("hp", VsfType::hP(old.handle_proof().ok_or(Refusal::OldChain)?.to_vec()));
     s.add_field("claim", VsfType::hb(claim.to_vec()));
     s.add_field("dk", VsfType::ke(device.to_vec()));
     s.add_field("t", VsfType::e(vsf::types::EtType::e6(time)));
@@ -347,6 +425,9 @@ mod tests {
         let (_, old, b, new) = ocean();
         let bytes = claim(&b, &old, &new, tpm(0xA), Vec::new(), 300).unwrap();
         let c = Claim::from_vsf_bytes(&bytes).unwrap();
+        // The founding chain rides inside, so the older chain is all a reader needs beside it.
+        assert_eq!(c.chain, new);
+        assert_eq!(weigh(&c, &old, &c.chain).map(|e| e.id), Ok(c.id()));
         assert_eq!((c.founder, c.lost, c.time), (pk(&b), tpm(0xA), 300));
         let e = weigh(&c, &old, &new).unwrap();
         assert_eq!((e.id, e.anchor, e.same_hardware, e.moved, e.knocks), (c.id(), tpm(0xB), false, false, 0));
@@ -420,6 +501,26 @@ mod tests {
         assert_eq!(objects(&said, &old, &[1; 32]), Err(Refusal::OtherChains));
         // The founder of the newer chain is no member of the older one.
         assert_eq!(objection(&b, &old, &id, 400), Err(Refusal::NotMember));
+    }
+
+    #[test]
+    fn a_claimed_chain_has_an_address_of_its_own() {
+        let (_, old, _, new) = ocean();
+        let (o, n) = (old.genesis_hash().unwrap(), new.genesis_hash().unwrap());
+        assert_ne!(address(&HP, &n), HP);
+        assert_ne!(address(&HP, &n), address(&HP, &o));
+        assert_ne!(address(&HP, &n), address(&[8; 32], &n));
+    }
+
+    #[test]
+    fn only_the_founder_withdraws_its_claim() {
+        let (a, old, b, new) = ocean();
+        let c = Claim::from_vsf_bytes(&claim(&b, &old, &new, tpm(0xA), Vec::new(), 300).unwrap()).unwrap();
+        assert_eq!(withdraws(&withdrawal(&b, &new, &c.id(), 500).unwrap(), &c, &new), Ok(500));
+        assert_eq!(filed(&withdrawal(&b, &new, &c.id(), 500).unwrap(), WITHDRAWAL), Ok((HP, c.id())));
+        assert_eq!(filed(&objection(&a, &old, &c.id(), 500).unwrap(), OBJECTION), Ok((HP, c.id())));
+        assert_eq!(withdraws(&withdrawal(&a, &new, &c.id(), 500).unwrap(), &c, &new), Err(Refusal::BadSignature));
+        assert_eq!(withdraws(&withdrawal(&b, &new, &[1; 32], 500).unwrap(), &c, &new), Err(Refusal::OtherChains));
     }
 
     #[test]

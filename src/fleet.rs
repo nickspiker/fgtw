@@ -1699,7 +1699,7 @@ fn consent_from_wire(version: OpVersion, bytes: &[u8]) -> Result<Vec<Egg>, Strin
 }
 
 /// Encode one op to its positional "op" field values (the exact layout [`parse_op`] reads). Shared by the fleet chain codec and the succession record (which embeds a predecessor chain's ops verbatim).
-fn op_field_values(op: &FleetOp) -> Vec<VsfType> {
+pub(crate) fn op_field_values(op: &FleetOp) -> Vec<VsfType> {
     let mut values = Vec::new();
     // A v1 op begins with `hP(handle_proof)`; every later version begins with `u(version)`. The TYPE at position 0 is what tells them apart, so a v1 op's bytes stay exactly as they were written and its chain_hash — the generation id every friend pinned — never moves.
     if op.version != OpVersion::V1 {
@@ -1756,7 +1756,7 @@ fn op_field_values(op: &FleetOp) -> Vec<VsfType> {
 }
 
 /// Decode one positional "op" field's values back into a [`FleetOp`].
-fn parse_op(all: &[VsfType]) -> Result<FleetOp, String> {
+pub(crate) fn parse_op(all: &[VsfType]) -> Result<FleetOp, String> {
     if all.is_empty() {
         return Err("fleet op: no values".into());
     }
