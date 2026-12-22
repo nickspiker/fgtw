@@ -1107,7 +1107,8 @@ pub fn recover_or_establish_fleet_key<T: FgtwTransport>(
 ) -> Result<Option<[u8; 32]>, String> {
     match fetch_fanout_full(t, handle_proof) {
         Ok(Some(f)) => open_checked(&f, handle_proof, device_key.keypair(), identity_seed),
-        // Err = a pre-v3 blob (hard flag-day) — fall through to establish over it, same as absent.
+        // A transport failure is NOT an absent fan-out: minting over it replaced a live fleet key, and every device's sealed state went unreadable under the new one (field 2026-12-21: a RustDesk on flaky networks had taken the fan-out to revision 2798, and siblings read fleet state as aead::Error). Only a fan-out that is truly absent, or present but unreadable (pre-v3, a hard flag-day; the `fanout:` errors, as recover_fleet_key reads them), falls through to establish.
+        Err(e) if !e.starts_with("fanout:") => Err(e),
         Ok(None) | Err(_) => {
             let members = current_members(t, handle_proof)?;
             if members.is_empty() {
@@ -1576,6 +1577,23 @@ mod tests {
         let forked = current_fleet_adopting(&serve, &hp, Some(&next.chain)).unwrap().unwrap();
         assert_eq!(forked.verdict, Adoption::Fork);
         assert!(!forked.verdict.lands());
+    }
+
+    /// Field 2026-12-21: a transport failure fetching the fan-out was read as "no fan-out", and the device minted a new fleet key over a live one — 2798 revisions, siblings' sealed state unreadable. A failed fetch must come back as the error it is, with nothing posted.
+    #[test]
+    fn a_failed_fanout_fetch_never_mints() {
+        struct Down(std::cell::Cell<usize>);
+        impl FgtwTransport for Down {
+            fn post(&self, _body: Vec<u8>) -> Result<FgtwResponse, String> {
+                self.0.set(self.0.get() + 1);
+                Err("reach FGTW: error sending request".into())
+            }
+        }
+        let t = Down(std::cell::Cell::new(0));
+        let device = crate::keys::derive_device_keypair(&[3u8; 16]);
+        let r = recover_or_establish_fleet_key(&t, &[5u8; 32], &device, &[6u8; 32]);
+        assert!(r.is_err(), "a network failure is reported, not turned into a key");
+        assert_eq!(t.0.get(), 1, "only the fetch was attempted: no member read, no mint posted");
     }
 
     /// Emma, 2026-10-17: the green confirm's grow was signed Ed25519-only and the worker refused it below the floor of a fleet whose members all declared Falcon. A fan-out publish by a full-bundle device must carry the envelope tier the worker demands.
