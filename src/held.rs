@@ -39,7 +39,8 @@ pub fn prefer(new: &MembershipBlob, old: &MembershipBlob) -> bool {
     (new.ops.len(), nt, core::cmp::Reverse(new.head())) > (old.ops.len(), ot, core::cmp::Reverse(old.head()))
 }
 
-/// The chains a device holds, by the handle proof each genesis claims. A linear list: a device holds its own fleet's chain and its contacts', a few dozen at most, and every lookup is one pass.
+/// The chains a device holds, by where each lives: the handle proof its genesis claims, or, for the newer chain of a mint claim, that chain's own address ([`crate::mint::address`]). A linear list: a device holds its own fleet's chain and its contacts', a few dozen at most, and every lookup is one pass.
+/// So a handle may have two chains here, as it may at the seed: the one every friend pinned, at the handle proof, and a claimed one beside it that never displaces it.
 #[derive(Default, Clone)]
 pub struct HeldChains(Vec<([u8; 32], MembershipBlob)>);
 
@@ -48,15 +49,41 @@ impl HeldChains {
         HeldChains(Vec::new())
     }
 
-    /// The chain held for `handle_proof`, if any.
+    /// The chain `handle_proof` MEANS here: the claimed chain when the embedding says this handle is on one ([`client::set_generation_source`]), else the chain at the handle proof.
     pub fn get(&self, handle_proof: &[u8; 32]) -> Option<&MembershipBlob> {
-        self.0.iter().find(|(hp, _)| hp == handle_proof).map(|(_, b)| b)
+        let key = client::generation(handle_proof).map_or(*handle_proof, |g| crate::mint::address(handle_proof, &g));
+        self.0.iter().find(|(k, _)| *k == key).map(|(_, b)| b)
+    }
+
+    /// The claimed chain held for a handle and a genesis, whatever the handle means here: what a friend weighs before accepting, and what the claimant's own device serves.
+    pub fn get_claimed(&self, handle_proof: &[u8; 32], genesis: &[u8; 32]) -> Option<&MembershipBlob> {
+        let key = crate::mint::address(handle_proof, genesis);
+        self.0.iter().find(|(k, _)| *k == key).map(|(_, b)| b)
+    }
+
+    /// The chain at the handle proof itself, whatever the handle means here: the older chain a claim is weighed against.
+    pub fn get_at_handle(&self, handle_proof: &[u8; 32]) -> Option<&MembershipBlob> {
+        self.0.iter().find(|(k, _)| k == handle_proof).map(|(_, b)| b)
+    }
+
+    /// Keep `blob` as a CLAIMED chain, at its own address beside whatever the handle proof holds. Returns whether the held copy changed. The caller has folded it and weighed its claim ([`crate::mint::weigh`]).
+    /// Within one address the genesis is fixed, so only an extension or a preferred fork of the same chain replaces what is held.
+    pub fn hold_claimed(&mut self, blob: &MembershipBlob) -> bool {
+        let (Some(hp), Some(g)) = (blob.genesis_handle_proof(), blob.genesis_hash()) else { return false };
+        self.hold_at(crate::mint::address(&hp, &g), blob)
     }
 
     /// Keep `blob` as the held copy of its fleet's chain if it is preferred over what is held (or nothing is). Returns whether the held copy changed. The caller has folded it.
-    /// The one way past the genesis pin: a held chain that no longer folds under current rules (a dead-format chain from before a flag day) yields to a chain that does.
+    /// A chain whose genesis is the one this handle means here goes to its claimed address; any other goes to the handle proof, where the one way past the genesis pin is a held chain that no longer folds under current rules (a dead-format chain from before a flag day) yielding to a chain that does.
     pub fn hold(&mut self, blob: &MembershipBlob) -> bool {
         let Some(hp) = blob.genesis_handle_proof() else { return false };
+        match (client::generation(&hp), blob.genesis_hash()) {
+            (Some(meant), Some(g)) if meant == g => self.hold_at(crate::mint::address(&hp, &g), blob),
+            _ => self.hold_at(hp, blob),
+        }
+    }
+
+    fn hold_at(&mut self, hp: [u8; 32], blob: &MembershipBlob) -> bool {
         match self.0.iter_mut().find(|(h, _)| *h == hp) {
             Some((_, old)) => {
                 if prefer(blob, old) || (blob.genesis_hash() != old.genesis_hash() && old.fold().is_err()) {
@@ -79,6 +106,18 @@ pub trait ChainHold {
     fn held(&self, handle_proof: &[u8; 32]) -> Option<MembershipBlob>;
     /// Offer `blob` (folded already) as the held copy of its fleet's chain; whether the held copy changed.
     fn hold(&self, blob: &MembershipBlob) -> bool;
+    /// The claimed chain held for a handle and a genesis ([`HeldChains::get_claimed`]). An embedding with its own store that keeps no claimed chains holds none.
+    fn held_claimed(&self, _handle_proof: &[u8; 32], _genesis: &[u8; 32]) -> Option<MembershipBlob> {
+        None
+    }
+    /// The chain at the handle proof itself ([`HeldChains::get_at_handle`]); by default the one the handle means.
+    fn held_at_handle(&self, handle_proof: &[u8; 32]) -> Option<MembershipBlob> {
+        self.held(handle_proof)
+    }
+    /// Offer `blob` (folded, its claim weighed) as a claimed chain beside the handle's own ([`HeldChains::hold_claimed`]); whether the held copy changed.
+    fn hold_claimed(&self, _blob: &MembershipBlob) -> bool {
+        false
+    }
 }
 
 impl ChainHold for core::cell::RefCell<HeldChains> {
@@ -87,6 +126,15 @@ impl ChainHold for core::cell::RefCell<HeldChains> {
     }
     fn hold(&self, blob: &MembershipBlob) -> bool {
         self.borrow_mut().hold(blob)
+    }
+    fn held_claimed(&self, handle_proof: &[u8; 32], genesis: &[u8; 32]) -> Option<MembershipBlob> {
+        self.borrow().get_claimed(handle_proof, genesis).cloned()
+    }
+    fn held_at_handle(&self, handle_proof: &[u8; 32]) -> Option<MembershipBlob> {
+        self.borrow().get_at_handle(handle_proof).cloned()
+    }
+    fn hold_claimed(&self, blob: &MembershipBlob) -> bool {
+        self.borrow_mut().hold_claimed(blob)
     }
 }
 
@@ -97,6 +145,15 @@ impl ChainHold for std::sync::Mutex<HeldChains> {
     }
     fn hold(&self, blob: &MembershipBlob) -> bool {
         self.lock().map(|mut h| h.hold(blob)).unwrap_or(false)
+    }
+    fn held_claimed(&self, handle_proof: &[u8; 32], genesis: &[u8; 32]) -> Option<MembershipBlob> {
+        self.lock().ok()?.get_claimed(handle_proof, genesis).cloned()
+    }
+    fn held_at_handle(&self, handle_proof: &[u8; 32]) -> Option<MembershipBlob> {
+        self.lock().ok()?.get_at_handle(handle_proof).cloned()
+    }
+    fn hold_claimed(&self, blob: &MembershipBlob) -> bool {
+        self.lock().map(|mut h| h.hold_claimed(blob)).unwrap_or(false)
     }
 }
 
@@ -524,6 +581,33 @@ mod tests {
         assert!(!prefer(&theirs, &ours));
         assert!(!held.hold(&theirs));
         assert_eq!(held.get(&HP).and_then(|b| b.genesis_hash()), ours.genesis_hash());
+    }
+
+    /// A claimed chain is held beside the handle's own and displaces nothing; once the embedding says the handle means it, the handle's lookups and offers go to it, and the older chain is still there to weigh against.
+    #[test]
+    fn a_claimed_chain_is_held_beside_the_one_at_the_handle() {
+        let hp = client::tests::CLAIMED_HELD;
+        let older = MembershipBlob::genesis(&Keypair::from_seed(&[1; 32]), hp, &SEED, 100);
+        let claimed = client::tests::claimed_held_chain();
+        let mut held = HeldChains::new();
+        assert!(held.hold(&older));
+        // Before the embedding means it: an ordinary offer of the other genesis is refused, and only the explicit claimed hold keeps it.
+        let other = MembershipBlob::genesis(&Keypair::from_seed(&[3; 32]), hp, &SEED, 300);
+        assert!(!held.hold(&other));
+        assert!(held.hold_claimed(&other));
+        assert_eq!(held.get_claimed(&hp, &other.genesis_hash().unwrap()), Some(&other));
+        assert_eq!(held.get_at_handle(&hp), Some(&older));
+        // The embedding's source says this handle means `claimed`: offers of it land at its address and the handle's lookup returns it.
+        client::set_generation_source(client::tests::generation_source);
+        assert!(held.hold(&claimed));
+        assert_eq!(held.get(&hp), Some(&claimed));
+        assert_eq!(held.get_at_handle(&hp), Some(&older));
+        // The older chain still grows at the handle proof.
+        let mut grown = older.clone();
+        grown.checkpoint(&Keypair::from_seed(&[1; 32]), 150, 1, [0x11; 32], 1);
+        assert!(held.hold(&grown));
+        assert_eq!(held.get_at_handle(&hp), Some(&grown));
+        assert_eq!(held.get(&hp), Some(&claimed));
     }
 
     /// A seed that lost the chain gets the held chain back from a member, never a new one-device genesis (the fork a wiped seed caused, 2026-11-10).

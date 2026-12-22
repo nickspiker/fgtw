@@ -1669,8 +1669,25 @@ pub fn pb_get<T: FgtwTransport>(t: &T, device_pubkey: &[u8; 32]) -> Result<crate
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A handle the held-chain test uses for a claimed chain, and the chain itself: fixed, so the one generation source below can name its genesis.
+    pub(crate) const CLAIMED_HELD: [u8; 32] = [0xc4; 32];
+    pub(crate) fn claimed_held_chain() -> MembershipBlob {
+        MembershipBlob::genesis(&Keypair::from_seed(&[9u8; 32]), CLAIMED_HELD, &[0x22; 32], 200)
+    }
+
+    /// The one generation source every test registers: the registration is the process's, so tests running side by side must all register the same function.
+    pub(crate) fn generation_source(hp: &[u8; 32]) -> Option<[u8; 32]> {
+        if *hp == [0xc1; 32] {
+            Some([0xc3; 32])
+        } else if *hp == CLAIMED_HELD {
+            claimed_held_chain().genesis_hash()
+        } else {
+            None
+        }
+    }
 
     /// An honest op never precedes the tip: a chain whose tip sits ahead of this clock is stamped at the tip, and one behind it is stamped now.
     #[test]
@@ -1743,14 +1760,11 @@ mod tests {
             }
         }
         let gen_of = |body: &[u8]| parse_section(body).ok().and_then(|(_, s)| take32(s.get_field("gen").and_then(|f| f.values.first())));
-        // A handle no other test uses: the source is the process's, and it answers for this one handle alone.
+        // Handles no other test uses: the source is the process's, one function for every test that needs it, so tests running side by side register the same thing.
         let (claimed, plain, genesis) = ([0xc1; 32], [0xc2; 32], [0xc3; 32]);
-        fn source(hp: &[u8; 32]) -> Option<[u8; 32]> {
-            (*hp == [0xc1; 32]).then_some([0xc3; 32])
-        }
         let t = Capture(std::cell::RefCell::new(Vec::new()));
         let device = Keypair::from_seed(&[4u8; 32]);
-        set_generation_source(source);
+        set_generation_source(generation_source);
         let _ = fetch(&t, &claimed);
         let _ = fetch(&t, &plain);
         let _ = bindreq_withdraw(&t, &device, &claimed);
