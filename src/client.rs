@@ -37,23 +37,26 @@ pub trait FleetSealer {
 
 // ── helpers ──
 
-/// WHICH CHAIN A HANDLE MEANS HERE (photon docs/identity-anchor.md, "fgtw.org keeping claims"): the genesis this process holds for a handle whose chain is a kept claim's newer one, as `(handle proof, genesis)`.
-/// A handle with nothing here means its own chain, which is every handle nobody claimed against. A short list searched in order: a process holds its own identity and its contacts', and a claimed chain among them is rare.
-static GENERATIONS: std::sync::Mutex<Vec<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(Vec::new());
+/// WHICH CHAIN A HANDLE MEANS HERE (photon docs/identity-anchor.md, "fgtw.org keeping claims"): the genesis the embedding holds for a handle whose chain is a kept claim's newer one.
+/// A handle the embedding answers `None` for means its own chain, which is every handle nobody claimed against; with no source registered every handle does.
+/// A registered function and no table here, as the log sink is (`crate::set_log`): the embedding already holds each pin (its own chain's genesis, each contact's), this crate builds without `std`, and a second copy of the pins would be one more thing to keep in step.
+static GENERATION: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// Say that `handle_proof` means the claimed chain founded at `genesis` (or, with `None`, the handle's own chain again): our own identity when this device is on a claim's newer chain, a contact once the person here accepted their claim.
-/// Every read of that handle that carries no signature then names the genesis, and the seed answers from the claimed chain's own place. A signed request needs nothing: the seed finds the chain by the signing device.
-pub fn set_generation(handle_proof: &[u8; 32], genesis: Option<[u8; 32]>) {
-    let mut held = GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    held.retain(|(hp, _)| hp != handle_proof);
-    if let Some(g) = genesis {
-        held.push((*handle_proof, g));
-    }
+/// Register where this crate asks which chain a handle means: the genesis of the claimed chain for our own identity when this device is on a claim's newer chain, and for a contact once the person here accepted their claim; `None` for every other handle.
+/// Every request for such a handle then names the genesis, and the seed answers from the claimed chain's own place. It is called on whatever thread makes a request, so it must be safe there and must not call back into this crate's client.
+pub fn set_generation_source(source: fn(&[u8; 32]) -> Option<[u8; 32]>) {
+    GENERATION.store(source as usize, core::sync::atomic::Ordering::Release);
 }
 
-/// The genesis set for a handle by [`set_generation`], if any.
+/// The genesis the registered source gives for a handle, if any.
 pub fn generation(handle_proof: &[u8; 32]) -> Option<[u8; 32]> {
-    GENERATIONS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(hp, _)| hp == handle_proof).map(|(_, g)| *g)
+    let p = GENERATION.load(core::sync::atomic::Ordering::Acquire);
+    if p == 0 {
+        return None;
+    }
+    // SAFETY: GENERATION is only ever stored from a `fn(&[u8; 32]) -> Option<[u8; 32]>` in set_generation_source, and is nonzero here, so the usize is that function pointer.
+    let source: fn(&[u8; 32]) -> Option<[u8; 32]> = unsafe { core::mem::transmute::<usize, fn(&[u8; 32]) -> Option<[u8; 32]>>(p) };
+    source(handle_proof)
 }
 
 /// A request for a handle whose chain here is a claimed one names that chain's genesis (`gen`), so the seed answers from its place. Any other request is returned as it came.
@@ -1740,19 +1743,20 @@ mod tests {
             }
         }
         let gen_of = |body: &[u8]| parse_section(body).ok().and_then(|(_, s)| take32(s.get_field("gen").and_then(|f| f.values.first())));
-        // Handles no other test uses: the table is the process's.
+        // A handle no other test uses: the source is the process's, and it answers for this one handle alone.
         let (claimed, plain, genesis) = ([0xc1; 32], [0xc2; 32], [0xc3; 32]);
+        fn source(hp: &[u8; 32]) -> Option<[u8; 32]> {
+            (*hp == [0xc1; 32]).then_some([0xc3; 32])
+        }
         let t = Capture(std::cell::RefCell::new(Vec::new()));
         let device = Keypair::from_seed(&[4u8; 32]);
-        set_generation(&claimed, Some(genesis));
+        set_generation_source(source);
         let _ = fetch(&t, &claimed);
         let _ = fetch(&t, &plain);
         let _ = bindreq_withdraw(&t, &device, &claimed);
         let _ = mint_claims(&t, &claimed);
-        set_generation(&claimed, None);
-        let _ = fetch(&t, &claimed);
         let sent = t.0.borrow();
-        assert_eq!(sent.iter().map(|b| gen_of(b)).collect::<Vec<_>>(), vec![Some(genesis), None, Some(genesis), None, None]);
+        assert_eq!(sent.iter().map(|b| gen_of(b)).collect::<Vec<_>>(), vec![Some(genesis), None, Some(genesis), None]);
     }
 
     /// Field 2026-12-21: a transport failure fetching the fan-out was read as "no fan-out", and the device minted a new fleet key over a live one — 2798 revisions, siblings' sealed state unreadable. A failed fetch must come back as the error it is, with nothing posted.
