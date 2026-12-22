@@ -58,7 +58,8 @@ impl PunchMessage {
         if let Some(addr) = observed {
             section.add_field(FIELD_OBSERVED, VsfType::hb(socketaddr_to_bytes(addr)));
         }
-        crate::pq::signed_frame(section, signer, timestamp)
+        // One egg, the Ed25519 anchor (owner, 2026-12-22): a probe and its ack are path chatter sent to every candidate address, a forged one buys a wrong address for traffic that is sealed anyway, and the lattice egg is 700 bytes on each.
+        crate::pq::signed_frame(section, signer.keypair(), timestamp)
     }
 
     /// Decode and VERIFY a punch message. `Ok(None)` means "a valid VSF file, but not one of ours" — the caller should pass it to its own dispatch rather than treating it as an error, which is what lets photon try this decoder first on a shared socket.
