@@ -200,6 +200,11 @@ pub fn verify_eggs(eggs: &[Egg], bundle: &KeyBundle, msg: &[u8], required: schem
     scheme::covers_family(egg_mask(eggs), required)
 }
 
+/// THE LATTICE MOVE'S SWITCH (the one identity flag day): false, every holder keeps the lattice key the chain knows it by; true, a holder still on Falcon declares its Spirix key the next time it declares and signs Falcon no more.
+/// One switch for every embedding (Photon, ferros, RustDesk), thrown in the release that carries the move and never before: a Declare cannot be taken back, and a build from before the move does not fold a chain that holds one.
+/// A holder the chain already knows by its Spirix key signs with it whatever this says.
+pub const LATTICE_MOVE: bool = false;
+
 /// The schemes a per-message ENVELOPE carries: Ed25519 and the signer's lattice egg, whichever lattice scheme it holds. SPHINCS+ is left to the chain, where an op is rare and archival — at 7.8 KB a signature it has no place on every relay frame or status ping. The same tier the RustDesk handshake uses.
 pub const ENVELOPE_TIER: scheme::Mask = scheme::MASK_BASE | scheme::MASK_LATTICE;
 

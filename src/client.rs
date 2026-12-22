@@ -532,7 +532,7 @@ pub fn declare_device_plated<T: FgtwTransport>(
         // Idempotent: the chain already holds at least this capability, and this plate when the device has one.
         let plate_known = (plate.is_none() || blob.declared_plate(&me) == plate)
             && (plate_kind == crate::fleet::plate::UNSTATED || blob.declared_plate_kind(&me) == plate_kind);
-        if crate::fleet::scheme::covers(blob.declared_mask(&me), want) && plate_known {
+        if crate::fleet::scheme::settled(blob.declared_mask(&me), want) && plate_known {
             return Ok(());
         }
         blob.declare_plated(signer, stamp_after(&blob), plate, plate_kind);

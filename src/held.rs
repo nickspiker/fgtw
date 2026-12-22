@@ -468,7 +468,7 @@ pub fn declare_device_held<T: FgtwTransport>(t: &T, h: &impl ChainHold, signer: 
             return Err("this device is not a current member, so it cannot declare".into());
         }
         let plate_known = (plate.is_none() || blob.declared_plate(&me) == plate) && (plate_kind == crate::fleet::plate::UNSTATED || blob.declared_plate_kind(&me) == plate_kind);
-        if crate::fleet::scheme::covers(blob.declared_mask(&me), want) && plate_known {
+        if crate::fleet::scheme::settled(blob.declared_mask(&me), want) && plate_known {
             return Ok(());
         }
         blob.declare_plated(signer, client::stamp_after(&blob), plate, plate_kind);
@@ -569,6 +569,48 @@ mod tests {
 
     const HP: [u8; 32] = [0x11; 32];
     const SEED: [u8; 32] = [0x22; 32];
+
+    /// The lattice move thru the declare call: a signer on its Spirix bundle declares it once, and the same device asking again from its Falcon bundle (a build with the move's switch off) is told the chain is settled, never made to declare Falcon back.
+    #[cfg(feature = "sign")]
+    #[test]
+    fn a_declare_moves_a_device_to_spirix_once_and_never_back() {
+        struct DownSeed;
+        impl FgtwTransport for DownSeed {
+            fn post(&self, _body: Vec<u8>) -> Result<client::FgtwResponse, String> {
+                let not_found = vsf::VsfBuilder::new()
+                    .creation_time_oscillations(1)
+                    .add_section("error", alloc::vec![("reason".into(), vsf::VsfType::a(vsf::types::Ascii::lit("not_found")))])
+                    .build()?;
+                Ok(client::FgtwResponse { status: 200, body: not_found })
+            }
+        }
+        use crate::fleet::scheme;
+        use crate::pq::FleetSigner;
+        let falcon = crate::pq::SigningBundle::derive(b"held-test-machine");
+        let spirix = falcon.on_spirix().unwrap();
+        let me = falcon.keypair().public.to_bytes();
+        let mut chain = MembershipBlob::genesis(&falcon, HP, &SEED, 100);
+        chain.declare(&falcon, 150);
+        let held = core::cell::RefCell::new(HeldChains::new());
+        assert!(ChainHold::hold(&held, &chain));
+        assert_eq!(ChainHold::held(&held, &HP).unwrap().declared_mask(&me), scheme::MASK_ALL);
+
+        // Still on Falcon and asking with the Falcon bundle: nothing to declare.
+        declare_device_held(&DownSeed, &held, &falcon, &HP, None, crate::fleet::plate::UNSTATED).unwrap();
+        assert_eq!(ChainHold::held(&held, &HP).unwrap().ops.len(), chain.ops.len());
+
+        // The move: one Declare, held, and the chain folds with the device under its Spirix key.
+        declare_device_held(&DownSeed, &held, &spirix, &HP, None, crate::fleet::plate::UNSTATED).unwrap();
+        let moved = ChainHold::held(&held, &HP).unwrap();
+        assert_eq!(moved.ops.len(), chain.ops.len() + 1);
+        assert_eq!(moved.fold().map(|m| m.len()), Ok(1));
+        assert_eq!(moved.declared_mask(&me), scheme::MASK_SPIRIX);
+
+        // Asked again from either bundle, the chain is settled: no op, and above all no Falcon Declare.
+        declare_device_held(&DownSeed, &held, &spirix, &HP, None, crate::fleet::plate::UNSTATED).unwrap();
+        declare_device_held(&DownSeed, &held, &falcon, &HP, None, crate::fleet::plate::UNSTATED).unwrap();
+        assert_eq!(ChainHold::held(&held, &HP).unwrap(), moved);
+    }
 
     /// A second genesis for the same slot, newer and so the old tie-break's winner, never replaces the chain held: the held genesis is the pin.
     #[test]

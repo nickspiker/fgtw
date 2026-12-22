@@ -87,6 +87,12 @@ pub mod scheme {
         covers(families(mask), families(required))
     }
 
+    /// Whether a device the chain knows by `declared` has nothing to declare to reach `want`: the chain holds every scheme asked, or it holds the device's Spirix lattice key already.
+    /// The second arm is for a signer still holding its Falcon bundle against a chain that moved: it must never ask the chain to go back, which the fold refuses ([`super::FoldError::CapabilityRegression`]).
+    pub fn settled(declared: Mask, want: Mask) -> bool {
+        covers(declared, want) || (declared & (1 << FN_DSA_512_SPIRIX) != 0 && covers_family(declared, want))
+    }
+
     /// Schemes this build knows how to verify. An op demanding anything outside this is rejected rather than skipped — a verifier must never silently treat an unknown scheme as satisfied.
     pub const MASK_KNOWN: Mask = MASK_ALL | (1 << FN_DSA_512_SPIRIX);
 }
