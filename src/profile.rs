@@ -187,7 +187,7 @@ impl ProfileRecord {
 
     /// Whether the record is signed by the holder of `bundle`, a pinned public face of the subject (its alias): the record names that key, and BOTH families of the envelope tier verify against the bundle (Ed25519 and Falcon-512), so a forever-valid record never rests on one curve. A bundle without both families is refused, as is a record whose eggs fall short of them.
     pub fn verify_by(&self, bundle: &crate::pq::KeyBundle) -> bool {
-        if self.identity != Some(bundle.ed25519()) || !scheme::covers(bundle.mask(), crate::pq::ENVELOPE_TIER) {
+        if self.identity != Some(bundle.ed25519()) || !scheme::covers_family(bundle.mask(), crate::pq::ENVELOPE_TIER) {
             return false;
         }
         let msg = Self::signing_bytes_identity(&self.subject, self.field, &self.value, self.rev);

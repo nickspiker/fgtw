@@ -55,7 +55,7 @@ pub mod scheme {
     pub const MASK_BASE: Mask = 1 << ED25519;
 
     /// Lattice family again, the signer's arithmetic in Spirix (vsf 0.11.4): Falcon-512's sizes and its verifier, a scheme of its own because a key must never be signed with by both signers.
-    /// NOT A CHAIN SCHEME YET: it is outside [`MASK_KNOWN`], so no fleet op, binding or fan-out may carry a key of it; a release bundle may ([`crate::pq::KeyBundle::from_bytes_within`]).
+    /// A chain scheme from the one identity flag day (owner, 2026-12-22: "We can fix timings. We can't fix different signatures."): every key fgtw derives takes its lattice half here, and Falcon stays only as what the record already holds.
     pub const FN_DSA_512_SPIRIX: u8 = vsf::eggs::SCHEME_FN_DSA_512_SPIRIX;
 
     /// The three families with the Spirix signer as the lattice one (owner via the ferros session, 2026-12-18: "Three sigs on release builds, let's use the new spirix falcon").
@@ -69,8 +69,26 @@ pub mod scheme {
         mask & required == required
     }
 
+    /// The lattice family's two schemes. A bundle holds a key of one of them at most ([`crate::pq::KeyBundle::new_within`]), since they are one family and a device has one lattice key.
+    pub const MASK_LATTICE: Mask = (1 << FALCON512) | (1 << FN_DSA_512_SPIRIX);
+
+    /// `mask` by FAMILY: the Spirix lattice bit read as the lattice bit of [`MASK_ALL`], so a floor, a tally and a required set are in one currency whichever lattice scheme a device holds.
+    pub fn families(mask: Mask) -> Mask {
+        if mask & (1 << FN_DSA_512_SPIRIX) != 0 {
+            (mask & !(1 << FN_DSA_512_SPIRIX)) | (1 << FALCON512)
+        } else {
+            mask
+        }
+    }
+
+    /// `true` if `mask` holds every FAMILY in `required`: a lattice requirement is met by either lattice scheme.
+    /// Which key an egg must verify under is not decided here: an egg is checked against the bundle its signer declared, and one for a scheme that bundle lacks fails.
+    pub fn covers_family(mask: Mask, required: Mask) -> bool {
+        covers(families(mask), families(required))
+    }
+
     /// Schemes this build knows how to verify. An op demanding anything outside this is rejected rather than skipped — a verifier must never silently treat an unknown scheme as satisfied.
-    pub const MASK_KNOWN: Mask = MASK_ALL;
+    pub const MASK_KNOWN: Mask = MASK_ALL | (1 << FN_DSA_512_SPIRIX);
 }
 
 /// One signature egg: which scheme, and the signature bytes. Defined at the lowest layer (`vsf::eggs`) so the chain, the registry, the handshake, the phonebook pointer and the VSF header all share one type and one wire form.
@@ -543,6 +561,8 @@ fn mask_of(bundles: &[([u8; 32], crate::pq::KeyBundle)], bundle_at: &BTreeMap<[u
 /// Count a live member's missing scheme bits into (`enter`) or out of the fold's `lacking` tally.
 /// Only bits of `MASK_ALL` are counted, the only bits the floor's AND can hold.
 fn tally(lacking: &mut [usize; 16], mask: scheme::Mask, enter: bool) {
+    // By family: a member holding either lattice scheme does not lack the lattice bit.
+    let mask = scheme::families(mask);
     for (b, n) in lacking.iter_mut().enumerate() {
         if scheme::MASK_ALL >> b & 1 == 1 && mask >> b & 1 == 0 {
             if enter {
@@ -774,7 +794,7 @@ impl MembershipBlob {
                 return Err(FoldError::SignerLocked { index: i });
             }
             // THE FLOOR AS THE REQUIRED SET. Before checking any signature, the op must CARRY every scheme the fleet had reached by the previous op. Read off the chain the verifier is already folding, so unlike a version pin in the payload it cannot be stripped — dropping the Falcon egg from a post-promotion op leaves it short, and it does not fold.
-            if !scheme::covers(crate::pq::egg_mask(&op.sigs), floor) {
+            if !scheme::covers_family(crate::pq::egg_mask(&op.sigs), floor) {
                 return Err(FoldError::InsufficientEggs { index: i });
             }
             // Which public keys verify this op's eggs: a Declare is verified against the bundle it carries (self-certifying, anchored by the Ed25519 egg under the device key the chain already knows); every other op against what its signer last declared, or Ed25519 alone if nothing.
@@ -826,7 +846,10 @@ impl MembershipBlob {
                     // The declarer is live (a member, and the SignerLocked gate above refused it if locked), so its old mask leaves the tally and its new one enters.
                     let before = mask_of(&bundles, &bundle_at, &op.device_pubkey);
                     if let Some(&at) = bundle_at.get(&op.device_pubkey) {
-                        if !scheme::covers(bundle.mask(), bundles[at].1.mask()) {
+                        // By family, so the one move a lattice key may make is allowed: Falcon to the Spirix scheme, a new key under the new signer. Never back: a device that declared the Spirix scheme signs with no other lattice key again.
+                        let held = bundles[at].1.mask();
+                        let back = held & (1 << scheme::FN_DSA_512_SPIRIX) != 0 && bundle.mask() & (1 << scheme::FN_DSA_512_SPIRIX) == 0;
+                        if back || !scheme::covers_family(bundle.mask(), held) {
                             return Err(FoldError::CapabilityRegression { index: i });
                         }
                         bundles[at].1 = bundle.clone();
@@ -846,7 +869,7 @@ impl MembershipBlob {
                     }
                     // THE RATCHET. A device joining below the fleet's established floor would lower it, so it is refused outright rather than admitted and tolerated. This is what stops a single-egg device silently undoing a completed upgrade.
                     let joined = op.bundle.clone().unwrap_or_else(|| crate::pq::KeyBundle::ed25519_only(&op.device_pubkey));
-                    if !scheme::covers(joined.mask(), floor) {
+                    if !scheme::covers_family(joined.mask(), floor) {
                         return Err(FoldError::BelowFloor { index: i });
                     }
                     // Bilateral, and the joiner's proof of possession: the added device consented with its OWN keys — every scheme in the bundle it is being added with, plus whatever the floor demands. The Add op itself is the sponsor's signature, so this consent is the only place the joiner signs, which makes it the only place its declared PQ keys can be proved. A bundle nobody can sign for never enters the chain.
@@ -2528,6 +2551,59 @@ mod tests {
         let renounce = sign_op(&a, HP, blob.head(), OpKind::Declare, pk(a.keypair()), 400, pk(a.keypair()), [0u8; 32], None, None, None, Some(smaller.clone()), smaller.mask());
         blob.ops.push(renounce);
         assert_eq!(blob.fold(), Err(FoldError::CapabilityRegression { index: 3 }));
+    }
+
+    /// The one identity flag day on a chain: a member declares its Spirix lattice key over its Falcon one, the floor stays where it was, its ops fold under the new key, and Falcon is never its again.
+    #[test]
+    fn a_member_moves_its_lattice_key_to_the_spirix_scheme() {
+        let (a, b) = bundles();
+        let mut blob = MembershipBlob::genesis(&a, HP, &SEED, 100);
+        blob.declare(&a, 150);
+        let (t, sig) = consent_for(&b, 190);
+        blob.add_with(&a, pk(b.keypair()), 200, t, sig, Some(b.public()), None, plate::UNSTATED);
+        assert_eq!(blob.scheme_floor().unwrap(), scheme::MASK_ALL);
+        let before = blob.clone();
+
+        // a moves; b has not updated and stays on Falcon. The floor is by family, so it neither falls nor splits.
+        let a2 = a.on_spirix().unwrap();
+        blob.declare(&a2, 300);
+        assert_eq!(blob.fold().map(|m| m.len()), Ok(2));
+        assert_eq!(blob.scheme_floor().unwrap(), scheme::MASK_ALL);
+        assert_eq!(blob.declared_mask(&pk(a.keypair())), scheme::MASK_SPIRIX);
+        assert_eq!(blob.declared_mask(&pk(b.keypair())), scheme::MASK_ALL);
+        // It round-trips: the chain's doors carry the scheme.
+        assert_eq!(MembershipBlob::from_vsf_bytes(&blob.to_vsf_bytes().unwrap()).unwrap().fold().map(|m| m.len()), Ok(2));
+
+        // a's next op is signed under the mask the chain now knows it by, and folds; b's ops still fold under Falcon.
+        let c = SigningBundle::derive(b"test-machine-C").on_spirix().unwrap();
+        let (t, sig) = consent_for(&c, 390);
+        blob.add_with(&a2, pk(c.keypair()), 400, t, sig, Some(c.public()), None, plate::UNSTATED);
+        let d = SigningBundle::derive(b"test-machine-D");
+        let (t, sig) = consent_for(&d, 490);
+        blob.add_with(&b, pk(d.keypair()), 500, t, sig, Some(d.public()), None, plate::UNSTATED);
+        assert_eq!(blob.fold().map(|m| m.len()), Ok(4));
+        assert_eq!(blob.scheme_floor().unwrap(), scheme::MASK_ALL);
+
+        // An op a signed with its Falcon key after the move does not fold: the chain knows it by the Spirix key alone.
+        let mut stale = blob.clone();
+        let e = SigningBundle::derive(b"test-machine-E");
+        let (t, sig) = consent_for(&e, 590);
+        stale.ops.push(sign_op(&a, HP, stale.head(), OpKind::Add, pk(e.keypair()), 600, pk(a.keypair()), [0u8; 32], None, Some((t, sig)), None, Some(e.public()), scheme::MASK_ALL));
+        assert_eq!(stale.fold(), Err(FoldError::BadSignature { index: 6 }));
+
+        // Nor may it declare Falcon again, even proving the key.
+        let mut back = blob.clone();
+        back.declare(&a, 700);
+        assert_eq!(back.fold(), Err(FoldError::CapabilityRegression { index: 6 }));
+
+        // A member that has not moved cannot sign under the new scheme either: before its Declare the chain holds its Falcon key.
+        let mut early = before.clone();
+        let (t, sig) = consent_for(&c, 290);
+        early.ops.push(sign_op(&a2, HP, early.head(), OpKind::Add, pk(c.keypair()), 300, pk(a.keypair()), [0u8; 32], None, Some((t, sig)), None, Some(c.public()), scheme::MASK_ALL));
+        assert_eq!(early.fold(), Err(FoldError::BadSignature { index: 3 }));
+
+        // A chain of before the flag day folds as it always did.
+        assert_eq!(before.fold().map(|m| m.len()), Ok(2));
     }
 
     /// Declaring is proving: a bundle signed with fewer schemes than it names does not fold.

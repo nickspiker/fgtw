@@ -70,6 +70,10 @@ impl KeyBundle {
         if !keys.iter().any(|(s, _)| *s == scheme::ED25519) {
             return Err("key bundle: missing Ed25519 — every device holds one");
         }
+        // One lattice key: the two lattice schemes are one family under two signers, and a holder of both would be asked which of them a lattice requirement means.
+        if keys.iter().filter(|(s, _)| scheme::MASK_LATTICE >> *s & 1 == 1).count() > 1 {
+            return Err("key bundle: two lattice keys");
+        }
         Ok(Self { keys })
     }
 
@@ -193,11 +197,11 @@ pub fn verify_eggs(eggs: &[Egg], bundle: &KeyBundle, msg: &[u8], required: schem
             return false;
         }
     }
-    scheme::covers(egg_mask(eggs), required)
+    scheme::covers_family(egg_mask(eggs), required)
 }
 
-/// The schemes a per-message ENVELOPE carries: Ed25519 + Falcon-512. SPHINCS+ is left to the chain, where an op is rare and archival — at 7.8 KB a signature it has no place on every relay frame or status ping. The same tier the RustDesk handshake uses.
-pub const ENVELOPE_TIER: scheme::Mask = scheme::MASK_BASE | (1 << scheme::FALCON512);
+/// The schemes a per-message ENVELOPE carries: Ed25519 and the signer's lattice egg, whichever lattice scheme it holds. SPHINCS+ is left to the chain, where an op is rare and archival — at 7.8 KB a signature it has no place on every relay frame or status ping. The same tier the RustDesk handshake uses.
+pub const ENVELOPE_TIER: scheme::Mask = scheme::MASK_BASE | scheme::MASK_LATTICE;
 
 /// Signature length for each scheme — what a header slot must reserve. Falcon and SLH-DSA both have fixed (padded) signature sizes, which is what makes reserve-then-patch sound.
 pub fn sig_len(scheme_tag: u8) -> Option<usize> {
@@ -262,7 +266,7 @@ pub fn verify_eggs_declared(eggs: &[Egg], bundle: &KeyBundle, msg: &[u8], requir
         }
         verified |= 1 << e.scheme;
     }
-    verified != 0 && scheme::covers(verified, required)
+    verified != 0 && scheme::covers_family(verified, required)
 }
 
 pub fn verify_envelope(doc: &[u8], bundle: &KeyBundle, required: scheme::Mask) -> Result<[u8; 32], String> {
@@ -319,14 +323,23 @@ mod signing {
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha12Rng;
 
+    /// A signer's lattice half: the one key it signs with, and which signer's.
+    /// The two are never one key: the Falcon signer and the Spirix signer round differently, so one key signing one hashed point under both would publish two short vectors whose difference is a short vector of its lattice.
+    #[derive(Clone)]
+    enum Lattice {
+        /// The Falcon-512 key every build before the one identity flag day signs with, and the seed its Spirix successor is generated from ([`SigningBundle::on_spirix`]); no seed in a bundle read back from the seal of before the flag day.
+        Falcon { sk: Vec<u8>, vk: Vec<u8>, next: Option<[u8; 32]> },
+        /// The FN-DSA-512 key signed with in Spirix arithmetic (vsf's scheme 3): the only lattice key this signer has from here on.
+        Spirix { sk: Vec<u8>, vk: Vec<u8> },
+    }
+
     /// One device's secret keys across every scheme it can sign with.
     ///
     /// `Clone` because apps hold it beside a cloned `Keypair`. Derived, never generated at random: see [`derive`](Self::derive). Holds the Falcon and SPHINCS+ secrets as opaque byte forms and re-decodes them per signature, so nothing here has a lifetime tied to a library-internal type.
     #[derive(Clone)]
     pub struct SigningBundle {
         ed: Keypair,
-        falcon_sk: Vec<u8>,
-        falcon_vk: Vec<u8>,
+        lattice: Lattice,
         sphincs_sk: [u8; fips205::slh_dsa_sha2_128s::SK_LEN],
         sphincs_pk: [u8; fips205::slh_dsa_sha2_128s::PK_LEN],
     }
@@ -337,36 +350,72 @@ mod signing {
         /// The Ed25519 key comes from [`derive_device_keypair`](crate::keys::derive_device_keypair) exactly as today. Each PQ keygen is fed a `ChaCha12Rng` seeded from `BLAKE3(fingerprint)` under a per-scheme domain, so the same hardware yields the same keys on every run and after a wipe — the property that makes a host stateless for every scheme rather than only the first.
         pub fn derive(fingerprint: &[u8]) -> Self {
             let ed = crate::keys::derive_device_keypair(fingerprint);
-            Self::with_pq(ed, |domain: &str| -> [u8; 32] { blake3::derive_key(domain, fingerprint) }, "PHOTON_DEVICE_FALCON512_v1", "PHOTON_DEVICE_SPHINCS_PLUS_v1")
+            Self::with_pq(ed, |domain: &str| -> [u8; 32] { blake3::derive_key(domain, fingerprint) }, "PHOTON_DEVICE_FALCON512_v1", "PHOTON_DEVICE_FN_DSA_512_SPIRIX_v1", "PHOTON_DEVICE_SPHINCS_PLUS_v1")
         }
 
         /// The RELEASE key's bundle (2026-11-10): the Ed25519 half is the 32-byte release seed itself, so its public key is the one every Photon already pins (`AUTHOR_PUBKEY`, dff3af0c…), and the Falcon-512 and SPHINCS+ halves are derived from the same seed under release domains of their own.
         /// One secret holds every scheme, by the device bundle's own derivation, so the release key is as stable as a device's (`keygen_kat`).
         pub fn release(seed: &[u8; 32]) -> Self {
-            Self::with_pq(Keypair::from_seed(seed), |domain: &str| -> [u8; 32] { blake3::derive_key(domain, seed) }, "PHOTON_RELEASE_FALCON512_v1", "PHOTON_RELEASE_SPHINCS_PLUS_v1")
+            Self::with_pq(Keypair::from_seed(seed), |domain: &str| -> [u8; 32] { blake3::derive_key(domain, seed) }, "PHOTON_RELEASE_FALCON512_v1", "PHOTON_RELEASE_FN_DSA_512_SPIRIX_v1", "PHOTON_RELEASE_SPHINCS_PLUS_v1")
         }
 
         /// A DEVELOPER key's bundle (2026-11-10, ferros kists): the release key's derivation for any developer seed, under the developer's own domains `{name}_FALCON512_v1` and `{name}_SPHINCS_PLUS_v1`.
         /// The Ed25519 half is the seed itself; `name` keeps one developer's post-quantum keys apart from every other's and from the release key's (e.g. `FERROS_DEVELOPER_NICK` for the owner's own apps). A name, once used, is never changed: it is part of the key.
         pub fn developer(seed: &[u8; 32], name: &str) -> Self {
             let falcon = alloc::format!("{name}_FALCON512_v1");
+            // The Spirix key's domain is the one ferros's release tool derives under (tools/flash/src/eggs.rs), so a label has one Spirix key whoever derives it.
+            let spirix = alloc::format!("{name}_FN_DSA_512_SPIRIX_v1");
             let sphincs = alloc::format!("{name}_SPHINCS_PLUS_v1");
-            Self::with_pq(Keypair::from_seed(seed), |domain: &str| -> [u8; 32] { blake3::derive_key(domain, seed) }, &falcon, &sphincs)
+            Self::with_pq(Keypair::from_seed(seed), |domain: &str| -> [u8; 32] { blake3::derive_key(domain, seed) }, &falcon, &spirix, &sphincs)
         }
 
         /// The post-quantum halves beside `ed`, each keygen fed a `ChaCha12Rng` seeded from `seed_for` under its own domain.
-        fn with_pq(ed: Keypair, seed_for: impl Fn(&str) -> [u8; 32], falcon_domain: &str, sphincs_domain: &str) -> Self {
-            let (falcon_sk, falcon_vk) = falcon_keygen(seed_for(falcon_domain));
+        fn with_pq(ed: Keypair, seed_for: impl Fn(&str) -> [u8; 32], falcon_domain: &str, spirix_domain: &str, sphincs_domain: &str) -> Self {
+            let (sk, vk) = falcon_keygen(seed_for(falcon_domain));
             let (sphincs_pk, sphincs_sk) = sphincs_keygen(seed_for(sphincs_domain));
-            Self { ed, falcon_sk, falcon_vk, sphincs_sk, sphincs_pk }
+            Self { ed, lattice: Lattice::Falcon { sk, vk, next: Some(seed_for(spirix_domain)) }, sphincs_sk, sphincs_pk }
+        }
+
+        /// This signer MOVED to the Spirix lattice scheme (owner, 2026-12-22: every key fgtw derives takes its lattice half there, "a new type that we will exclusively be using"): the same Ed25519 and SLH-DSA halves, a lattice key of its own domain, and no Falcon key left to sign with.
+        /// The move is the holder's to time: a device makes it once the chain may carry the scheme and declares the new bundle; from that Declare the chain refuses its Falcon eggs.
+        /// None for a bundle read back from a seal of before the flag day, which holds no seed for the new key: its holder derives again from its source.
+        pub fn on_spirix(&self) -> Option<Self> {
+            let lattice = match &self.lattice {
+                Lattice::Spirix { .. } => self.lattice.clone(),
+                Lattice::Falcon { next: Some(seed), .. } => {
+                    let (sk, vk) = spirix_keygen(*seed);
+                    Lattice::Spirix { sk, vk }
+                }
+                Lattice::Falcon { next: None, .. } => return None,
+            };
+            Some(Self { ed: self.ed.clone(), lattice, sphincs_sk: self.sphincs_sk, sphincs_pk: self.sphincs_pk })
+        }
+
+        /// Which lattice scheme this signer signs with and declares.
+        pub fn lattice_scheme(&self) -> u8 {
+            match self.lattice {
+                Lattice::Falcon { .. } => scheme::FALCON512,
+                Lattice::Spirix { .. } => scheme::FN_DSA_512_SPIRIX,
+            }
+        }
+
+        fn lattice_keys(&self) -> (&Vec<u8>, &Vec<u8>) {
+            match &self.lattice {
+                Lattice::Falcon { sk, vk, .. } | Lattice::Spirix { sk, vk } => (sk, vk),
+            }
         }
 
         /// The whole bundle, secrets included, for a holder that keeps it sealed rather than deriving it again (the alias's bundle on ferros, sealed to the device in its kist: a Falcon and a SPHINCS+ keygen at every start otherwise, about 120 ms on the Pro; the owner 2026-11-17, "lock it and seal it").
-        /// Form: the Ed25519 seed (32 bytes), the Falcon secret and verifying keys each as `u16 LE length ‖ bytes`, then the SPHINCS+ secret and public keys at their fixed lengths. These are secret keys: the bytes go only into a seal.
+        /// Form: the Ed25519 seed (32 bytes), for a signer on the Spirix scheme one byte naming it (3), the lattice secret and verifying keys each as `u16 LE length ‖ bytes`, then the SPHINCS+ secret and public keys at their fixed lengths. These are secret keys: the bytes go only into a seal.
+        /// A signer still on Falcon seals in the form of before the flag day, with no scheme byte and without the seed of its Spirix successor.
         pub fn to_sealable_bytes(&self) -> Vec<u8> {
-            let mut out = Vec::with_capacity(32 + 4 + self.falcon_sk.len() + self.falcon_vk.len() + self.sphincs_sk.len() + self.sphincs_pk.len());
+            let (lattice_sk, lattice_vk) = self.lattice_keys();
+            let mut out = Vec::with_capacity(32 + 5 + lattice_sk.len() + lattice_vk.len() + self.sphincs_sk.len() + self.sphincs_pk.len());
             out.extend_from_slice(&self.ed.secret.to_bytes());
-            for part in [&self.falcon_sk, &self.falcon_vk] {
+            if self.lattice_scheme() == scheme::FN_DSA_512_SPIRIX {
+                out.push(scheme::FN_DSA_512_SPIRIX);
+            }
+            for part in [lattice_sk, lattice_vk] {
                 out.extend_from_slice(&(part.len() as u16).to_le_bytes());
                 out.extend_from_slice(part);
             }
@@ -391,21 +440,28 @@ mod signing {
                 let len = u16::from_le_bytes(take(rest, 2)?.try_into().map_err(|_| "a sealed signing bundle is cut short")?) as usize;
                 take(rest, len)
             };
-            let falcon_sk = framed(&mut rest)?;
-            let falcon_vk = framed(&mut rest)?;
+            // WHICH LATTICE KEY THIS IS decides which signer may ever touch it, so it is read from the bytes and never assumed. The form of before the flag day opens its Falcon secret with that key's length, 1281 as `u16 LE`, whose first byte is 1; the Spirix form puts the scheme byte 3 there.
+            // WHY the length check: the bytes come back from storage, and a seal cut at the seed has no byte to read.
+            let spirix = rest.first() == Some(&scheme::FN_DSA_512_SPIRIX);
+            if spirix {
+                take(&mut rest, 1)?;
+            }
+            let sk = framed(&mut rest)?;
+            let vk = framed(&mut rest)?;
+            let lattice = if spirix { Lattice::Spirix { sk, vk } } else { Lattice::Falcon { sk, vk, next: None } };
             let sphincs_sk = take(&mut rest, fips205::slh_dsa_sha2_128s::SK_LEN)?.try_into().map_err(|_| "a sealed signing bundle is cut short")?;
             let sphincs_pk = take(&mut rest, fips205::slh_dsa_sha2_128s::PK_LEN)?.try_into().map_err(|_| "a sealed signing bundle is cut short")?;
             if !rest.is_empty() {
                 return Err("a sealed signing bundle runs long");
             }
-            Ok(Self { ed: Keypair::from_seed(&seed), falcon_sk, falcon_vk, sphincs_sk, sphincs_pk })
+            Ok(Self { ed: Keypair::from_seed(&seed), lattice, sphincs_sk, sphincs_pk })
         }
 
         /// The public bundle this signer will declare.
         pub fn public(&self) -> KeyBundle {
             KeyBundle::new(vec![
                 (scheme::ED25519, self.ed.public.to_bytes().to_vec()),
-                (scheme::FALCON512, self.falcon_vk.clone()),
+                (self.lattice_scheme(), self.lattice_keys().1.clone()),
                 (scheme::SPHINCS_PLUS, self.sphincs_pk.to_vec()),
             ])
             .expect("a derived bundle is well-formed by construction")
@@ -429,6 +485,18 @@ mod signing {
     #[inline(never)]
     fn falcon_keygen(seed: [u8; 32]) -> (Vec<u8>, Vec<u8>) {
         use fn_dsa::{sign_key_size, vrfy_key_size, KeyPairGenerator, KeyPairGenerator512, FN_DSA_LOGN_512};
+        let mut rng = ChaCha12Rng::from_seed(seed);
+        let mut sk = vec![0u8; sign_key_size(FN_DSA_LOGN_512)];
+        let mut vk = vec![0u8; vrfy_key_size(FN_DSA_LOGN_512)];
+        let mut kg = Box::<KeyPairGenerator512>::default();
+        kg.keygen(FN_DSA_LOGN_512, &mut rng, &mut sk, &mut vk);
+        (sk, vk)
+    }
+
+    /// FN-DSA-512 keygen for the Spirix signer from its seed (the fork at ../fn-dsa-spirix, feature `flr_spirix`); the generator's scratch is on the heap.
+    #[inline(never)]
+    fn spirix_keygen(seed: [u8; 32]) -> (Vec<u8>, Vec<u8>) {
+        use fn_dsa_spirix::{sign_key_size, vrfy_key_size, KeyPairGenerator, KeyPairGenerator512, FN_DSA_LOGN_512};
         let mut rng = ChaCha12Rng::from_seed(seed);
         let mut sk = vec![0u8; sign_key_size(FN_DSA_LOGN_512)];
         let mut vk = vec![0u8; vrfy_key_size(FN_DSA_LOGN_512)];
@@ -466,6 +534,23 @@ mod signing {
         Egg { scheme: scheme::FALCON512, sig }
     }
 
+    /// The Spirix lattice egg over `msg`: FN-DSA-512 signed with no IEEE-754 arithmetic, tagged scheme 3.
+    /// Its randomness is seeded from the secret and the message, as the Falcon egg's was, so a given (key, message) always produces the same egg.
+    #[inline(never)]
+    fn spirix_egg(spirix_sk: &[u8], msg: &[u8]) -> Egg {
+        use fn_dsa_spirix::{signature_size, SigningKey, SigningKey512, DOMAIN_NONE, HASH_ID_RAW};
+        let mut h = blake3::Hasher::new_derive_key("PHOTON_FN_DSA_512_SPIRIX_SIGN_NONCE_v1");
+        h.update(spirix_sk);
+        h.update(msg);
+        let mut rng = ChaCha12Rng::from_seed(*h.finalize().as_bytes());
+        // On the heap for the reason the Falcon key is: the decoded key and its scratch are tens of KiB.
+        let mut slot = Box::new(SigningKey512::decode(spirix_sk));
+        let sk = Option::as_mut(&mut *slot).expect("stored spirix lattice key decodes");
+        let mut sig = vec![0u8; signature_size(sk.get_logn())];
+        sk.sign(&mut rng, &DOMAIN_NONE, &HASH_ID_RAW, msg, &mut sig);
+        Egg { scheme: scheme::FN_DSA_512_SPIRIX, sig }
+    }
+
     /// The SLH-DSA egg over `msg`.
     /// Hedged signing guards against fault attacks, and seeding the hedge from (secret, message) keeps the egg deterministic.
     #[inline(never)]
@@ -489,11 +574,20 @@ mod signing {
         fn eggs(&self, msg: &[u8], schemes: scheme::Mask) -> Vec<Egg> {
             let mut out = self.ed.eggs(msg, schemes);
 
-            if scheme::covers(schemes, 1 << scheme::FALCON512) {
-                out.push(falcon_egg(&self.falcon_sk, msg));
+            // In scheme order, as a header's reserved slots are: Falcon (1), SLH-DSA (2), the Spirix lattice scheme (3).
+            if let Lattice::Falcon { sk, .. } = &self.lattice {
+                if scheme::covers(schemes, 1 << scheme::FALCON512) {
+                    out.push(falcon_egg(sk, msg));
+                }
             }
             if scheme::covers(schemes, 1 << scheme::SPHINCS_PLUS) {
                 out.push(sphincs_egg(&self.sphincs_sk, msg));
+            }
+            // A signer that moved answers a lattice request under either name with its one lattice egg: a caller still asking by the chain's old mask gets the egg the signer can honestly make, and no Falcon egg can come from here.
+            if let Lattice::Spirix { sk, .. } = &self.lattice {
+                if schemes & scheme::MASK_LATTICE != 0 {
+                    out.push(spirix_egg(sk, msg));
+                }
             }
             out
         }
@@ -588,7 +682,7 @@ mod tests {
         let signed = sign_envelope(unsigned, &a).unwrap();
         assert!(vsf::verification::read_verified(&signed, Some(a.keypair().public.to_bytes())).is_ok(), "vsf anchors on Ed25519");
         let (_, eggs, _) = vsf::verification::header_eggs(&signed).unwrap();
-        assert_eq!(egg_mask(&eggs), ENVELOPE_TIER, "Ed25519 + Falcon, and no SPHINCS+ on an envelope");
+        assert_eq!(egg_mask(&eggs), scheme::MASK_BASE | (1 << scheme::FALCON512), "Ed25519 + Falcon, and no SPHINCS+ on an envelope");
         assert_eq!(verify_envelope(&signed, &a.public(), ENVELOPE_TIER).unwrap(), a.keypair().public.to_bytes());
         // An Ed25519-only signer's envelope is fine when only Ed25519 is required, and refused when Falcon is.
         let bare = a.keypair();
@@ -622,11 +716,11 @@ mod tests {
             (lattice, lattice_key.clone()),
             (scheme::SPHINCS_PLUS, public.pubkey(scheme::SPHINCS_PLUS).unwrap().to_vec()),
         ];
-        // The chain's doors refuse the key; a release bundle that names the scheme holds it and round-trips.
-        assert!(KeyBundle::new(keys(scheme::FN_DSA_512_SPIRIX)).is_err());
+        // A bundle that names the scheme holds it and round-trips, thru the chain's doors too from the one identity flag day.
+        assert!(KeyBundle::new(keys(scheme::FN_DSA_512_SPIRIX)).is_ok());
         let release = KeyBundle::new_within(keys(scheme::FN_DSA_512_SPIRIX), scheme::MASK_SPIRIX).unwrap();
         assert_eq!(release.mask(), scheme::MASK_SPIRIX);
-        assert!(KeyBundle::from_bytes(&release.to_bytes()).is_err());
+        assert_eq!(KeyBundle::from_bytes(&release.to_bytes()).unwrap(), release);
         assert_eq!(KeyBundle::from_bytes_within(&release.to_bytes(), scheme::MASK_SPIRIX).unwrap(), release);
         assert!(KeyBundle::new_within(keys(scheme::FALCON512), scheme::MASK_SPIRIX).is_err(), "and holds nothing outside what it names");
 
@@ -636,6 +730,59 @@ mod tests {
         assert!(!verify_eggs(&eggs, &release, msg, scheme::MASK_SPIRIX));
         assert!(!verify_eggs(&spirix, &public, msg, scheme::MASK_ALL));
         assert_eq!(reserve_eggs(scheme::MASK_SPIRIX).len(), 3);
+    }
+
+    /// The move every key makes at the one identity flag day: the same Ed25519 and SLH-DSA halves, a lattice key of its own under the Spirix signer, and no Falcon egg from that signer again.
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_signer_moves_to_the_spirix_lattice_scheme_and_signs_falcon_no_more() {
+        let falcon = SigningBundle::derive(b"machine-fingerprint-A");
+        let spirix = falcon.on_spirix().expect("a derived bundle holds the seed of its successor");
+        assert_eq!((falcon.lattice_scheme(), spirix.lattice_scheme()), (scheme::FALCON512, scheme::FN_DSA_512_SPIRIX));
+        let (old, new) = (falcon.public(), spirix.public());
+        assert_eq!((old.mask(), new.mask()), (scheme::MASK_ALL, scheme::MASK_SPIRIX));
+        for kept in [scheme::ED25519, scheme::SPHINCS_PLUS] {
+            assert_eq!(old.pubkey(kept), new.pubkey(kept));
+        }
+        assert_ne!(old.pubkey(scheme::FALCON512), new.pubkey(scheme::FN_DSA_512_SPIRIX), "another domain, another key: no key is signed with by both signers");
+
+        // Whatever lattice name a caller asks under, the one lattice egg is the Spirix one, in scheme order, and it meets a lattice requirement by family.
+        let msg = b"the move";
+        for asked in [scheme::MASK_ALL, scheme::MASK_SPIRIX, scheme::MASK_KNOWN] {
+            let eggs = spirix.eggs(msg, asked);
+            assert_eq!(eggs.iter().map(|e| e.scheme).collect::<Vec<_>>(), [scheme::ED25519, scheme::SPHINCS_PLUS, scheme::FN_DSA_512_SPIRIX]);
+            assert!(verify_eggs(&eggs, &new, msg, scheme::MASK_ALL));
+            assert!(!verify_eggs(&eggs, &old, msg, scheme::MASK_ALL), "the bundle of before the move does not take them");
+        }
+        assert_eq!(egg_mask(&spirix.eggs(msg, scheme::MASK_BASE)), scheme::MASK_BASE);
+        assert!(!verify_eggs(&falcon.eggs(msg, scheme::MASK_ALL), &new, msg, scheme::MASK_ALL), "nor does the new bundle take a Falcon egg");
+
+        // The move is a function of the key: made twice it is one bundle and one egg.
+        let again = SigningBundle::derive(b"machine-fingerprint-A").on_spirix().unwrap();
+        assert_eq!(again.public(), new);
+        assert_eq!(again.eggs(msg, scheme::MASK_ALL), spirix.eggs(msg, scheme::MASK_ALL));
+        assert_eq!(spirix.on_spirix().unwrap().public(), new, "a signer that moved stays where it is");
+
+        // An envelope carries Ed25519 and the Spirix egg.
+        let signed = signed_frame(vsf::VsfSection::new("probe"), &spirix, 7).unwrap();
+        assert_eq!(verify_envelope(&signed, &new, ENVELOPE_TIER).unwrap(), spirix.keypair().public.to_bytes());
+        assert!(verify_envelope(&signed, &old, ENVELOPE_TIER).is_err());
+
+        // Sealed, it comes back on the scheme it left on; the seal of before the flag day comes back on Falcon and cannot move, since it holds no seed for the new key.
+        let back = SigningBundle::from_sealable_bytes(&spirix.to_sealable_bytes()).unwrap();
+        assert_eq!((back.lattice_scheme(), back.public()), (scheme::FN_DSA_512_SPIRIX, new.clone()));
+        assert_eq!(back.eggs(msg, scheme::MASK_ALL), spirix.eggs(msg, scheme::MASK_ALL));
+        let before = SigningBundle::from_sealable_bytes(&falcon.to_sealable_bytes()).unwrap();
+        assert_eq!((before.lattice_scheme(), before.public()), (scheme::FALCON512, old.clone()));
+        assert!(before.on_spirix().is_none());
+
+        // One lattice key to a bundle.
+        let both = alloc::vec![
+            (scheme::ED25519, new.pubkey(scheme::ED25519).unwrap().to_vec()),
+            (scheme::FALCON512, old.pubkey(scheme::FALCON512).unwrap().to_vec()),
+            (scheme::FN_DSA_512_SPIRIX, new.pubkey(scheme::FN_DSA_512_SPIRIX).unwrap().to_vec()),
+        ];
+        assert!(KeyBundle::new(both).is_err());
     }
 
     #[cfg(feature = "client")]
