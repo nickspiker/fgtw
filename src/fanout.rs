@@ -297,6 +297,18 @@ pub struct Fanout {
     pub past: Vec<PastKey>,
 }
 
+/// Whether `fanout`, published under the fleet key `key`, still names the epoch bundle of before the move to the Spirix lattice scheme ([`crate::pq::LATTICE_MOVE`]): its holder then writes it again under the same key (a grow), and the new header names the Spirix bundle, so epoch proofs leave Falcon without a rotation (owner, 2026-12-22).
+/// False for a fan-out under any other key: a device behind a rotation rewrites nothing.
+/// Told by the header's mask alone, so asking costs no keygen.
+pub fn epoch_header_behind(fanout: &Fanout, key: &[u8; 32]) -> bool {
+    crate::pq::LATTICE_MOVE && epoch_header_behind_on(fanout, key)
+}
+
+/// [`epoch_header_behind`] with the switch thrown, whatever it reads.
+pub fn epoch_header_behind_on(fanout: &Fanout, key: &[u8; 32]) -> bool {
+    fanout.kfp == fleet_key_fingerprint(key) && fanout.epoch_pub.mask() & (1 << crate::fleet::scheme::FALCON512) != 0
+}
+
 /// [`fanout_from_bytes_full`] as the `(revision, kfp, rotator, wraps)` view every pre-v3 caller reads.
 pub fn fanout_from_bytes(bytes: &[u8]) -> Result<(u64, [u8; 32], [u8; 32], Vec<FanoutWrap>), String> {
     fanout_from_bytes_full(bytes).map(|f| (f.revision, f.kfp, f.rotator_ed, f.wraps))
@@ -485,6 +497,12 @@ mod tests {
         assert!(fanout_open(&hp, &[0xEEu8; 32], &wraps, &b, &seed).is_none());
         // Serialize round-trips (revision + kfp + rotator + wraps) and the recovered blob still opens.
         let ep = crate::pq::epoch_bundle(&fleet_key).public();
+        // A header naming the Falcon epoch bundle is behind the move, under its own key alone; one naming the Spirix bundle is not.
+        let header = |moved: bool| fanout_from_bytes_full(&fanout_to_bytes(1, &fleet_key_fingerprint(&fleet_key), &[7u8; 32], &crate::pq::epoch_bundle_on(&fleet_key, moved).public(), &[])).unwrap();
+        assert!(epoch_header_behind_on(&header(false), &fleet_key));
+        assert!(!epoch_header_behind_on(&header(true), &fleet_key));
+        assert!(!epoch_header_behind_on(&header(false), &[0x77u8; 32]), "a fan-out under another key is not this device's to rewrite");
+        assert_eq!(epoch_header_behind(&header(false), &fleet_key), crate::pq::LATTICE_MOVE);
         let bytes = fanout_to_bytes(7, &kfp, &pk(&a), &ep, &wraps);
         let (rev, got_kfp, got_rotator, back) = fanout_from_bytes(&bytes).unwrap();
         // The header carries the epoch public bundle, and the base-feature reader sees it without the fan-out crypto.

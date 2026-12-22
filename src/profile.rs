@@ -168,8 +168,19 @@ impl ProfileRecord {
     }
 
     /// The identity's own signing bundle: the Ed25519 half is `Keypair::from_seed(identity_seed)`, so its pubkey IS the party id every contact pins at first-met (crypto::clutch::identity_party_id derives it the same way), and the Falcon-512 + SPHINCS+ halves are derived from the same seed — the release/developer-key pattern (pq::SigningBundle). One seed, three independent-assumption schemes, so a forever-valid signature does not rest on one curve (the owner, 2026-11-26: a single egg is the one-basket failure the egg system exists to kill). The name is part of the key and never changes.
+    /// Its lattice half follows the one switch ([`crate::pq::LATTICE_MOVE`]): Falcon-512 before the one identity flag day, the Spirix lattice scheme from it (owner, 2026-12-22: the identity key moves with every other key fgtw derives).
     pub fn identity_bundle(identity_seed: &Key) -> crate::pq::SigningBundle {
-        crate::pq::SigningBundle::developer(identity_seed, "FGTW_IDENTITY")
+        Self::identity_bundle_on(identity_seed, crate::pq::LATTICE_MOVE)
+    }
+
+    /// [`identity_bundle`](Self::identity_bundle) with the lattice scheme said outright: `moved` false is the Falcon-512 bundle, true the one on the Spirix lattice scheme (domain `FGTW_IDENTITY_FN_DSA_512_SPIRIX_v1`), same Ed25519 and SPHINCS+ halves, so the party id every contact pinned does not move.
+    /// Nothing pins the identity's lattice key yet (a record is held to the pinned party id, [`verify`](Self::verify)), so the move needs no declaration and no holder can be asked to take it back.
+    pub fn identity_bundle_on(identity_seed: &Key, moved: bool) -> crate::pq::SigningBundle {
+        if moved {
+            crate::pq::SigningBundle::developer_moved(identity_seed, "FGTW_IDENTITY")
+        } else {
+            crate::pq::SigningBundle::developer(identity_seed, "FGTW_IDENTITY")
+        }
     }
 
     /// Sign a profile field with the subject's OWN IDENTITY, at the ENVELOPE tier: Ed25519 + Falcon-512 — two independent hardness families (elliptic-curve + lattice), not one egg, and ~730 bytes so it rides a pong (one datagram). SPHINCS+ (hash, ~8 KB a signature) is deliberately left off the wire — it is the archival backstop, carried only in an at-rest full-basket copy if wanted, never on a status ping (pq::ENVELOPE_TIER, the same tier every per-message envelope uses). The record verifies against the subject's pinned identity (its party-id Ed25519 key, and the Falcon pubkey of the published bundle once pinned) forever, through every device rotation and ownership change, with no fleet-membership check. `identity_seed` is the caller's own seed (in RAM at attest); it never leaves.
@@ -352,6 +363,23 @@ mod tests {
         assert!(!restamped.verify(member_of(me)), "a carrier cannot re-stamp a record");
     }
 
+    /// The identity's move to the Spirix lattice scheme keeps its party id, signs a record every holder still takes by that id, and carries a lattice egg its new public bundle verifies.
+    #[test]
+    fn the_identity_moves_its_lattice_key_and_keeps_its_party_id() {
+        let seed = [7u8; 32];
+        let (old, new) = (ProfileRecord::identity_bundle_on(&seed, false), ProfileRecord::identity_bundle_on(&seed, true));
+        let id_pub = old.keypair().public.to_bytes();
+        assert_eq!(new.keypair().public.to_bytes(), id_pub);
+        let rec = ProfileRecord::sign_by(&new, &HP, Field::Name, b"Zinnia".to_vec(), 100);
+        let eggs = crate::pq::eggs_from_bytes(&rec.sig).expect("egg list");
+        assert!(eggs.iter().any(|e| e.scheme == scheme::FN_DSA_512_SPIRIX));
+        assert!(!eggs.iter().any(|e| e.scheme == scheme::FALCON512));
+        assert!(rec.verify(|subject: &Key, key: &Key, _| *subject == HP && *key == id_pub));
+        let msg = ProfileRecord::signing_bytes_identity(&HP, Field::Name, &rec.value, rec.rev);
+        assert!(crate::pq::verify_eggs(&eggs, &new.public(), &msg, crate::pq::ENVELOPE_TIER));
+        assert!(!crate::pq::verify_eggs(&eggs, &old.public(), &msg, crate::pq::ENVELOPE_TIER), "the Falcon bundle does not answer for a Spirix egg");
+    }
+
     #[test]
     fn an_identity_signed_record_is_two_family_envelope_and_needs_no_fleet_membership() {
         // The owner's rule 2026-11-26: a record signed by the identity never lapses (the signer does not change owners), AND it is the full three-scheme basket, not a single egg (one egg is the one-basket failure the egg system exists to kill).
@@ -364,7 +392,7 @@ mod tests {
         // NOT a single Ed25519 egg: two independent families (curve + lattice) at the envelope tier, and NOT SPHINCS+ (too big for a pong — it is the at-rest backstop only).
         let eggs = crate::pq::eggs_from_bytes(&rec.sig).expect("egg list");
         assert!(eggs.iter().any(|e| e.scheme == scheme::ED25519), "Ed25519 present");
-        assert!(eggs.iter().any(|e| e.scheme == scheme::FALCON512), "Falcon present");
+        assert!(eggs.iter().any(|e| e.scheme == if crate::pq::LATTICE_MOVE { scheme::FN_DSA_512_SPIRIX } else { scheme::FALCON512 }), "the lattice egg present");
         assert!(!eggs.iter().any(|e| e.scheme == scheme::SPHINCS_PLUS), "SPHINCS+ stays off the wire (rides a pong)");
         assert!(crate::pq::eggs_to_bytes(&eggs).len() < 1024, "fits a datagram");
         // The envelope basket verifies against the identity's PUBLIC bundle — two independent assumptions, not one curve.
