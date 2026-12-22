@@ -282,7 +282,9 @@ fn hello_signed(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &Members
     let me = signer.keypair().public.to_bytes();
     let digest = hello_digest(&handle_proof, &me, host, operator_x);
     let device_eggs = signer.eggs(&digest, chain.declared_mask(&me));
-    let epoch_eggs = pq::epoch_bundle(fleet_key).eggs(&digest, pq::ENVELOPE_TIER);
+    // The proof is checked against the epoch bundle the published fan-out names, so it is signed with that one (a header written before the lattice move names the Falcon bundle until the fan-out is next written); with no fan-out carried, the bundle a new header would name.
+    let named = fanout_doc.and_then(|fan| verified_fanout(chain, fan).ok()).and_then(|f| pq::epoch_bundle_named(fleet_key, &f.epoch_pub));
+    let epoch_eggs = named.unwrap_or_else(|| pq::epoch_bundle(fleet_key)).eggs(&digest, pq::ENVELOPE_TIER);
     let mut fields = vec![
         ("hp".to_string(), VsfType::hP(handle_proof.to_vec())),
         ("dk".to_string(), VsfType::ke(me.to_vec())),

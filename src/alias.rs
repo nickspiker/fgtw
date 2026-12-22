@@ -39,9 +39,28 @@ pub fn seed(person_key: &[u8; 32], developer: &[u8; 32], option: &[u8; 32]) -> [
 }
 
 /// The alias's signing keys: the Ed25519 half is the seed itself, the Falcon-512 and SPHINCS+ halves derived from it under [`BUNDLE_NAME`]'s domains, so one 32-byte seed holds every scheme as a developer key does.
+/// Which lattice key is the move's switch ([`crate::pq::LATTICE_MOVE`]): every device of the person holds the same alias, so they must all name the same bundle, and a constant of the build is the one thing they share before they have spoken.
 #[cfg(feature = "sign")]
 pub fn bundle(seed: &[u8; 32]) -> crate::pq::SigningBundle {
-    crate::pq::SigningBundle::developer(seed, BUNDLE_NAME)
+    bundle_on(seed, crate::pq::LATTICE_MOVE)
+}
+
+/// [`bundle`] with the lattice scheme said outright: `moved` false is the Falcon-512 bundle every build before the one identity flag day derives, true the bundle on the Spirix lattice scheme (domain `{name}_FN_DSA_512_SPIRIX_v1`), same Ed25519 and SPHINCS+ halves.
+/// An alias is in no chain, so nothing declares its move: the person's devices bind the new bundle at their next settle, the later binding wins everywhere one is kept, and a holder that has seen the Spirix bundle takes the Falcon one no more ([`moved_back`]).
+#[cfg(feature = "sign")]
+pub fn bundle_on(seed: &[u8; 32], moved: bool) -> crate::pq::SigningBundle {
+    if moved {
+        crate::pq::SigningBundle::developer_moved(seed, BUNDLE_NAME)
+    } else {
+        crate::pq::SigningBundle::developer(seed, BUNDLE_NAME)
+    }
+}
+
+/// Whether `offered` would take an alias BACK from the Spirix lattice scheme to Falcon: the same alias key, the kept bundle on Spirix, the offered one on Falcon.
+/// Every holder of a person's alias refuses that (a contact keeping it from a rotation, fgtw.org keeping its device list): only a build from before the move makes such a bundle, and its later stamp must not undo the move.
+pub fn moved_back(kept: &crate::pq::KeyBundle, offered: &crate::pq::KeyBundle) -> bool {
+    use crate::fleet::scheme;
+    kept.ed25519() == offered.ed25519() && kept.mask() & (1 << scheme::FN_DSA_512_SPIRIX) != 0 && offered.mask() & (1 << scheme::FALCON512) != 0
 }
 
 /// The alias's Ed25519 public key alone, as [`bundle`] holds it (the seed's own key): a check that reads only this half pays no Falcon or SPHINCS+ keygen (ferros 2026-11-17: a messenger checking its binding spent 380 ms at start deriving the whole bundle for it).
@@ -78,6 +97,32 @@ mod tests {
             o[k] = 64 + k as u8;
         }
         (p, d, o)
+    }
+
+    /// The alias's move: the same seed gives the same Ed25519 and SPHINCS+ keys on either side of it and a lattice key of the other scheme, the moved alias signs its device list and its possession proof whole, and the way back is told apart from the way forward.
+    #[cfg(feature = "sign")]
+    #[test]
+    fn the_alias_moves_its_lattice_key_and_never_back() {
+        use crate::fleet::scheme;
+        let (p, d, o) = vector();
+        let s = seed(&p, &d, &o);
+        let (falcon, spirix) = (bundle_on(&s, false).public(), bundle_on(&s, true).public());
+        assert_eq!((falcon.mask(), spirix.mask()), (scheme::MASK_ALL, scheme::MASK_SPIRIX));
+        assert_eq!(falcon.ed25519(), spirix.ed25519());
+        assert_eq!(falcon.pubkey(scheme::SPHINCS_PLUS), spirix.pubkey(scheme::SPHINCS_PLUS));
+        assert_eq!(bundle(&s).public(), if crate::pq::LATTICE_MOVE { spirix.clone() } else { falcon.clone() });
+
+        let moved = bundle_on(&s, true);
+        let list = crate::alias_devices::DeviceList::sign(&moved, &[0x48; 32], 10, alloc::vec![[1; 32], [2; 32]], false);
+        assert!(list.verify(&spirix));
+        assert!(!list.verify(&falcon), "a list the Spirix key signed does not stand beside a binding that names the Falcon bundle");
+        assert!(crate::binding::holds(&spirix, &crate::binding::possession(&moved, &spirix)));
+
+        assert!(moved_back(&spirix, &falcon));
+        assert!(!moved_back(&falcon, &spirix));
+        assert!(!moved_back(&spirix, &spirix) && !moved_back(&falcon, &falcon));
+        let other = bundle_on(&seed(&[0x77; 32], &d, &o), false).public();
+        assert!(!moved_back(&spirix, &other), "another alias is another matter, decided by the binding's stamp");
     }
 
     #[test]

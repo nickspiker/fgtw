@@ -315,7 +315,7 @@ impl FleetSigner for crate::keys::Keypair {
 }
 
 #[cfg(feature = "sign")]
-pub use signing::{epoch_bundle, SigningBundle};
+pub use signing::{epoch_bundle, epoch_bundle_named, epoch_bundle_on, SigningBundle};
 
 #[cfg(feature = "sign")]
 mod signing {
@@ -372,6 +372,14 @@ mod signing {
             let spirix = alloc::format!("{name}_FN_DSA_512_SPIRIX_v1");
             let sphincs = alloc::format!("{name}_SPHINCS_PLUS_v1");
             Self::with_pq(Keypair::from_seed(seed), |domain: &str| -> [u8; 32] { blake3::derive_key(domain, seed) }, &falcon, &spirix, &sphincs)
+        }
+
+        /// [`developer`](Self::developer) already on the Spirix lattice scheme: the bundle `developer(seed, name).on_spirix()` gives, made without the Falcon keygen that bundle is never asked to sign with (a keygen is tens of milliseconds on a phone, and an alias is derived at every start).
+        pub fn developer_moved(seed: &[u8; 32], name: &str) -> Self {
+            let ed = Keypair::from_seed(seed);
+            let (sk, vk) = spirix_keygen(blake3::derive_key(&alloc::format!("{name}_FN_DSA_512_SPIRIX_v1"), seed));
+            let (sphincs_pk, sphincs_sk) = sphincs_keygen(blake3::derive_key(&alloc::format!("{name}_SPHINCS_PLUS_v1"), seed));
+            Self { ed, lattice: Lattice::Spirix { sk, vk }, sphincs_sk, sphincs_pk }
         }
 
         /// The post-quantum halves beside `ed`, each keygen fed a `ChaCha12Rng` seeded from `seed_for` under its own domain.
@@ -478,8 +486,27 @@ mod signing {
     /// Derived from the fleet key under its own domain rather than wrapped as a second secret. Everyone holding the fleet key is, by definition, an unlocked member of the current epoch (the fan-out wraps it to exactly that set and re-mints on every lock or departure), so this adds no exposure and leaves the wrap format, `fanout_open` and every recovery path untouched. A locked device cannot open the re-minted key, so it cannot derive this bundle, so it cannot sign an epoch proof. That is what makes lock-out a HANDSHAKE fact and not merely a fan-out fact.
     ///
     /// The public half rides the fan-out header; members detect a tampered header by re-deriving and comparing.
+    ///
+    /// Its lattice key is on the scheme the move's switch names ([`super::LATTICE_MOVE`]): this is the bundle a NEW fan-out header carries. A header already published keeps the bundle it was written with until the fan-out is next written, so a proof against one is signed with [`epoch_bundle_named`].
     pub fn epoch_bundle(fleet_key: &[u8; 32]) -> SigningBundle {
-        SigningBundle::derive(&blake3::derive_key("PHOTON_FLEET_EPOCH_SIGNING_v1", fleet_key))
+        epoch_bundle_on(fleet_key, super::LATTICE_MOVE)
+    }
+
+    /// [`epoch_bundle`] with the lattice scheme said outright: `moved` false is the Falcon-512 bundle of every header written before the one identity flag day, true the bundle on the Spirix lattice scheme.
+    pub fn epoch_bundle_on(fleet_key: &[u8; 32], moved: bool) -> SigningBundle {
+        let falcon = SigningBundle::derive(&blake3::derive_key("PHOTON_FLEET_EPOCH_SIGNING_v1", fleet_key));
+        if moved {
+            falcon.on_spirix().expect("a derived bundle holds the seed of its successor")
+        } else {
+            falcon
+        }
+    }
+
+    /// The epoch signer whose public half is `header`, a fan-out header's epoch bundle: the one the build's switch names, else the other; None when the fleet key derives neither, which is a header nobody holding the key wrote.
+    /// Both are functions of the fleet key alone, so taking either gives a forger nothing: what a member refuses is a header it cannot reproduce, and it can reproduce exactly these two.
+    /// MIGRATION-EXPIRES: 2027-02-01. The Falcon bundle is read here only while fan-outs written before the move are still the newest of their fleets; after it a header names the Spirix bundle or is refused.
+    pub fn epoch_bundle_named(fleet_key: &[u8; 32], header: &KeyBundle) -> Option<SigningBundle> {
+        [super::LATTICE_MOVE, !super::LATTICE_MOVE].into_iter().map(|moved| epoch_bundle_on(fleet_key, moved)).find(|b| b.public() == *header)
     }
 
     // Stack budget (2026-11-14): signing overflowed a 256 KiB thread on ferros, because `eggs` held a decoded Falcon key by value (a 116 KiB `SigningKeyStandard`, moved once out of its `Option`) and every scheme's locals shared one frame.
@@ -739,6 +766,30 @@ mod tests {
 
     /// The move every key makes at the one identity flag day: the same Ed25519 and SLH-DSA halves, a lattice key of its own under the Spirix signer, and no Falcon egg from that signer again.
     #[cfg(feature = "client")]
+    #[test]
+    fn an_epoch_signer_is_the_one_its_header_names() {
+        let key = [0x61u8; 32];
+        let (falcon, spirix) = (epoch_bundle_on(&key, false), epoch_bundle_on(&key, true));
+        assert_eq!((falcon.lattice_scheme(), spirix.lattice_scheme()), (scheme::FALCON512, scheme::FN_DSA_512_SPIRIX));
+        assert_eq!(epoch_bundle(&key).public(), if LATTICE_MOVE { spirix.public() } else { falcon.public() });
+        for named in [&falcon, &spirix] {
+            let signer = epoch_bundle_named(&key, &named.public()).expect("the key derives the bundle its header names");
+            assert_eq!(signer.public(), named.public());
+            assert!(verify_eggs(&signer.eggs(b"m", ENVELOPE_TIER), &named.public(), b"m", ENVELOPE_TIER));
+        }
+        assert!(epoch_bundle_named(&[0x62u8; 32], &falcon.public()).is_none(), "another key's header is one this key cannot reproduce");
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn a_developer_bundle_made_on_spirix_is_the_one_the_move_gives() {
+        let moved = SigningBundle::developer(&[9u8; 32], "FGTW_TEST_DEVELOPER").on_spirix().unwrap();
+        let made = SigningBundle::developer_moved(&[9u8; 32], "FGTW_TEST_DEVELOPER");
+        assert_eq!(made.public(), moved.public());
+        assert_eq!(made.to_sealable_bytes(), moved.to_sealable_bytes());
+    }
+
+    #[cfg(feature = "sign")]
     #[test]
     fn a_signer_moves_to_the_spirix_lattice_scheme_and_signs_falcon_no_more() {
         let falcon = SigningBundle::derive(b"machine-fingerprint-A");

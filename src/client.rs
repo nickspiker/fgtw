@@ -1158,7 +1158,7 @@ pub fn verify_fanout_doc(doc: &[u8], members: &[[u8; 32]]) -> Result<crate::fano
 /// Open a fan-out for this device and REFUSE a header whose epoch public bundle is not the one the recovered key derives — a member never trusts a header it cannot reproduce.
 fn open_checked(f: &crate::fanout::Fanout, handle_proof: &[u8; 32], device_key: &Keypair, identity_seed: &[u8; 32]) -> Result<Option<[u8; 32]>, String> {
     let Some(k) = fanout_open(handle_proof, &f.kfp, &f.wraps, device_key, identity_seed) else { return Ok(None) };
-    if crate::pq::epoch_bundle(&k).public() != f.epoch_pub {
+    if crate::pq::epoch_bundle_named(&k, &f.epoch_pub).is_none() {
         return Err("fanout: header epoch bundle does not match the fleet key — tampered header".into());
     }
     Ok(Some(k))

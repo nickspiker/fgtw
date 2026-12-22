@@ -556,7 +556,7 @@ pub fn push_checkpoint_held<T: FgtwTransport>(t: &T, h: &impl ChainHold, handle_
 pub fn fanout_open_blob(fh: &impl FanoutHold, handle_proof: &[u8; 32], blob: &[u8], device_key: &Keypair, identity_seed: &[u8; 32]) -> Result<Option<(u64, [u8; 32])>, String> {
     let f = crate::fanout::fanout_from_bytes_full(blob)?;
     let Some(k) = crate::fanout::fanout_open(handle_proof, &f.kfp, &f.wraps, device_key, identity_seed) else { return Ok(None) };
-    if crate::pq::epoch_bundle(&k).public() != f.epoch_pub {
+    if crate::pq::epoch_bundle_named(&k, &f.epoch_pub).is_none() {
         return Err("fanout: header epoch bundle does not match the fleet key — tampered header".into());
     }
     fh.hold_fanout(handle_proof, f.revision, blob);
