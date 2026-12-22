@@ -428,8 +428,17 @@ pub const PLACE_DEPTH: Kind = Kind {
     reads: "u8",
 };
 
+/// The person's answer to a right a kist wants while the kist is not in front (ferros docs/KISTS.md, "Asking at use"; the owner, 2026-12-22).
+/// A kind of its own and never a third value of [`KIST_ANSWER`], whose readers take granted as exactly 1: that yes covers the front only, and this one says whether it holds behind.
+pub const KIST_ANSWER_BEHIND: Kind = Kind {
+    what: "kist answer behind",
+    id_parts: &[p("developer", "ke"), p("option", "hp"), p("right", "u")],
+    value_parts: &[p("granted behind, 1 or 0", "u")],
+    reads: "(bool, i64): granted while the kist is not in front, and the entry's stamp as when; a no while unset",
+};
+
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK, &KIST_MAY_ASK_AGAIN, &PLACE_DEPTH];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK, &KIST_MAY_ASK_AGAIN, &PLACE_DEPTH, &KIST_ANSWER_BEHIND];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {
