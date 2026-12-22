@@ -1,16 +1,14 @@
 //! The punch wire format — the two messages traversal puts on the socket.
 //!
-//! This is the single encoder for both consumers. Photon's `FgtwMessage::PunchProbe` /
-//! `PunchProbeAck` arms delegate here rather than carrying their own copy, so the format cannot drift between the two implementations.
+//! This is the single encoder for every consumer. Photon's `FgtwMessage::PunchProbe` / `PunchProbeAck` arms delegate here rather than carrying their own copy, so the format cannot drift between implementations.
 //!
-//! # Why the golden-bytes tests exist
+//! # Shape (the one identity flag day, 2026-12-22; security audit NET-04)
 //!
-//! Photon has a shipped fleet punching with this exact encoding right now. VSF headers carry a table of contents and a total length, so a reordered field or a renamed section shifts bytes in places you would not predict by reading the diff — and the failure mode is not a compile error, it is two deployed versions that silently stop being able to punch to each other. The fixtures below were captured from the pre-extraction encoder and pin the format byte-for-byte. **If you change this file and a golden test fails, you have broken compatibility with every deployed build — fix the code, do not update the fixture.**
-//!
-//! # Shape
-//!
-//! Both messages carry their crypto in the VSF header (timestamp, signer pubkey, provenance hash, ed25519 signature). The probe is header-only — a name-only TOC entry with no body,
-//! the minimal wire form. The ack adds one `obs` field carrying the address the responder saw the probe arrive from, which is what makes an ack double as a reflexive-address echo.
+//! Both messages are device-signed envelopes ([`crate::pq::signed_frame`]): the signature covers the whole file, the stamp included, and a reader takes one only thru [`crate::pq::open_frame`].
+//! Before the flag day the signature covered a 32-byte header hash alone, so a captured probe was a credential for ever; that form is not read any more.
+//! `ask` is the probe's correlator, chosen fresh by the prober and echoed by the ack, so the prober can tell which candidate round-tripped.
+//! The ack adds `obs`, the address the responder saw the probe arrive from, which is what makes an ack double as a reflexive-address echo.
+//! Freshness is the receiver's to judge from `timestamp`, which the signature now covers.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -18,117 +16,79 @@ use core::net::{IpAddr, SocketAddr};
 
 use vsf::file_format::VsfHeader;
 use vsf::types::VsfType;
-use vsf::VsfBuilder;
 
 use super::DevicePubkey;
 
-/// Section name for a probe — header-only.
+/// Section name for a probe.
 const SECTION_PROBE: &str = "punch";
-/// Section name for an ack — header plus the `obs` field.
+/// Section name for an ack.
 const SECTION_ACK: &str = "punch_ack";
+/// Field name carrying the correlator in both.
+const FIELD_ASK: &str = "ask";
 /// Field name carrying the observed address in an ack.
 const FIELD_OBSERVED: &str = "obs";
 
-/// A punch message on the wire.
+/// A punch message on the wire. The device named is the one whose signature verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PunchMessage {
     /// A hole-punch probe fired at one candidate address.
     Probe {
         timestamp: i64,
         sender_pubkey: DevicePubkey,
-        provenance_hash: [u8; 32],
-        signature: [u8; 64],
+        ask: [u8; 32],
     },
-    /// The reply to a [`PunchMessage::Probe`]. Echoes the probe's provenance so the prober can match which candidate round-tripped, and carries `observed_addr` so the ack doubles as a reflexive echo.
+    /// The reply to a [`PunchMessage::Probe`]. Echoes the probe's `ask` so the prober can match which candidate round-tripped, and carries `observed_addr` so the ack doubles as a reflexive echo.
     ProbeAck {
         timestamp: i64,
         responder_pubkey: DevicePubkey,
-        provenance_hash: [u8; 32],
-        signature: [u8; 64],
+        ask: [u8; 32],
         observed_addr: SocketAddr,
     },
 }
 
 impl PunchMessage {
-    /// Encode to a full VSF file (magic included).
-    pub fn to_vsf_bytes(&self) -> Result<Vec<u8>, String> {
-        let builder = VsfBuilder::new();
-        match self {
-            PunchMessage::Probe {
-                timestamp,
-                sender_pubkey,
-                provenance_hash,
-                signature,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*sender_pubkey, *signature)
-                .add_section(SECTION_PROBE, vec![])
-                .build(),
-            PunchMessage::ProbeAck {
-                timestamp,
-                responder_pubkey,
-                provenance_hash,
-                signature,
-                observed_addr,
-            } => builder
-                .creation_time_oscillations(*timestamp)
-                .provenance_hash(*provenance_hash)
-                .signature_ed25519(*responder_pubkey, *signature)
-                .add_section(
-                    SECTION_ACK,
-                    vec![(
-                        FIELD_OBSERVED.to_string(),
-                        VsfType::hb(socketaddr_to_bytes(observed_addr)),
-                    )],
-                )
-                .build(),
+    /// Encode to a full VSF file signed by `signer`, whose device key is the one the reader will see; the variant's own key field is not consulted.
+    pub fn to_vsf_bytes(&self, signer: &(impl crate::pq::FleetSigner + ?Sized)) -> Result<Vec<u8>, String> {
+        let (name, timestamp, ask, observed) = match self {
+            PunchMessage::Probe { timestamp, ask, .. } => (SECTION_PROBE, *timestamp, ask, None),
+            PunchMessage::ProbeAck { timestamp, ask, observed_addr, .. } => (SECTION_ACK, *timestamp, ask, Some(observed_addr)),
+        };
+        let mut section = vsf::VsfSection::new(name);
+        section.add_field(FIELD_ASK, VsfType::hb(ask.to_vec()));
+        if let Some(addr) = observed {
+            section.add_field(FIELD_OBSERVED, VsfType::hb(socketaddr_to_bytes(addr)));
         }
+        crate::pq::signed_frame(section, signer, timestamp)
     }
 
-    /// Decode a punch message. `Ok(None)` means "a valid VSF file, but not one of ours" — the caller should pass it to its own dispatch rather than treating it as an error, which is what lets photon share one socket across several message families.
+    /// Decode and VERIFY a punch message. `Ok(None)` means "a valid VSF file, but not one of ours" — the caller should pass it to its own dispatch rather than treating it as an error, which is what lets photon try this decoder first on a shared socket.
     pub fn from_vsf_bytes(bytes: &[u8]) -> Result<Option<Self>, String> {
         // WHY/PROOF: datagrams arrive from any sender on the shared socket — a short one would panic the magic slice.
         if bytes.len() < 4 || &bytes[0..3] != "RÅ".as_bytes() || bytes[3] != b'<' {
             return Err("not a VSF file (invalid magic)".to_string());
         }
-        let (header, header_end) =
-            VsfHeader::decode(bytes).map_err(|e| format!("failed to parse VSF header: {e}"))?;
-        let section = header
-            .primary_section(bytes, header_end)
-            .map_err(|e| format!("failed to parse section: {e}"))?;
-
-        match section.name.as_str() {
-            SECTION_PROBE => Ok(Some(PunchMessage::Probe {
-                timestamp: header_timestamp(&header)?,
-                sender_pubkey: header_pubkey(&header)?,
-                provenance_hash: header_provenance(&header)?,
-                signature: header_signature(&header)?,
-            })),
-            SECTION_ACK => {
-                let timestamp = header_timestamp(&header)?;
-                let responder_pubkey = header_pubkey(&header)?;
-                let provenance_hash = header_provenance(&header)?;
-                let signature = header_signature(&header)?;
-                let observed_addr = section
-                    .fields
-                    .iter()
-                    .find(|f| f.name == FIELD_OBSERVED)
-                    .and_then(|f| match f.values.first() {
-                        Some(VsfType::hb(b)) => bytes_to_socketaddr(b),
-                        _ => None,
-                    })
-                    .ok_or_else(|| format!("{SECTION_ACK} missing observed_addr"))?;
-                Ok(Some(PunchMessage::ProbeAck {
-                    timestamp,
-                    responder_pubkey,
-                    provenance_hash,
-                    signature,
-                    observed_addr,
-                }))
-            }
-            _ => Ok(None),
+        let (header, header_end) = VsfHeader::decode(bytes).map_err(|e| format!("failed to parse VSF header: {e}"))?;
+        let name = header.primary_section(bytes, header_end).map_err(|e| format!("failed to parse section: {e}"))?.name;
+        if name != SECTION_PROBE && name != SECTION_ACK {
+            return Ok(None);
         }
+        let (section, signer) = crate::pq::open_frame(bytes)?;
+        let timestamp = header_timestamp(&header)?;
+        let field = |want: &str| section.fields.iter().find(|f| f.name == want).and_then(|f| f.values.first());
+        // WHY try_from: the field is a stranger's bytes, and a correlator of another length is not one.
+        let ask = match field(FIELD_ASK) {
+            Some(VsfType::hb(b)) => <[u8; 32]>::try_from(b.as_slice()).map_err(|_| format!("{name}: ask is not 32 bytes"))?,
+            _ => return Err(format!("{name} missing ask")),
+        };
+        if name == SECTION_PROBE {
+            return Ok(Some(PunchMessage::Probe { timestamp, sender_pubkey: signer, ask }));
+        }
+        let observed_addr = match field(FIELD_OBSERVED) {
+            Some(VsfType::hb(b)) => bytes_to_socketaddr(b),
+            _ => None,
+        }
+        .ok_or_else(|| format!("{SECTION_ACK} missing observed_addr"))?;
+        Ok(Some(PunchMessage::ProbeAck { timestamp, responder_pubkey: signer, ask, observed_addr }))
     }
 }
 
@@ -176,109 +136,70 @@ fn header_timestamp(header: &VsfHeader) -> Result<i64, String> {
     }
 }
 
-fn header_provenance(header: &VsfHeader) -> Result<[u8; 32], String> {
-    match &header.provenance_hash {
-        VsfType::hp(b) if b.len() == 32 => {
-            let mut a = [0u8; 32];
-            a.copy_from_slice(b);
-            Ok(a)
-        }
-        _ => Err("invalid or missing header provenance hash".to_string()),
-    }
-}
-
-fn header_pubkey(header: &VsfHeader) -> Result<DevicePubkey, String> {
-    match header.signer_pubkey.as_ref() {
-        Some(VsfType::ke(b)) if b.len() == 32 => {
-            let mut a = [0u8; 32];
-            a.copy_from_slice(b);
-            Ok(a)
-        }
-        _ => Err("invalid or missing header signer pubkey".to_string()),
-    }
-}
-
-fn header_signature(header: &VsfHeader) -> Result<[u8; 64], String> {
-    match header.signature.as_ref() {
-        Some(VsfType::ge(b)) if b.len() == 64 => {
-            let mut a = [0u8; 64];
-            a.copy_from_slice(b);
-            Ok(a)
-        }
-        _ => Err("invalid or missing header signature".to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::Keypair;
+    use vsf::VsfBuilder;
 
-    // Captured from photon's FgtwMessage encoder BEFORE this module existed. These pin the format that every deployed photon build is punching with right now.
-    // VSF 0.10 (2026-10-14) changed one byte: the header's version `z3` 09 -> 0a. The floor `y3` stays 09, and a v9 reader refuses a document only when its floor is above 9 (file_format.rs: backward_compat > VSF_VERSION), so deployed v9 builds read these exactly as before; every other byte is unchanged.
-    // The October v11 and v12 bumps were folded back into v10 the same week (vsf 02076e6), so the byte stayed 0a thru photon release v143.
-    // Format v11 proper (vsf 3fa12e4, 2026-11-05) moves it 0a -> 0b, floor still 09: v10 readers read these frames unchanged.
-    const GOLDEN_PROBE: &str = "52c3853c7a330b7933096233b46c33b4653600000000000030396870331f09090909090909090909090909090909090909090909090909090909090909096b65331f07070707070707070707070707070707070707070707070707070707070707076765333f030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303036e33012864330570756e6368293e";
-    const GOLDEN_ACK_V4: &str = "52c3853c7a330b7933096233c46c33d9653600000000000030396870331f09090909090909090909090909090909090909090909090909090909090909096b65331f07070707070707070707070707070707070707070707070707070707070707076765333f030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303036e33012864330970756e63685f61636b3a6f33c42c6233152c6e3301293e5b286433036f62733a68623305cb007109111f295d";
-    const GOLDEN_ACK_V6: &str = "52c3853c7a330b7933096233c46c33e5653600000000000030396870331f09090909090909090909090909090909090909090909090909090909090909096b65331f07070707070707070707070707070707070707070707070707070707070707076765333f030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303036e33012864330970756e63685f61636b3a6f33c42c6233212c6e3301293e5b286433036f62733a6862331120010db8000000000000000000000001111f295d";
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    fn key() -> Keypair {
+        Keypair::from_seed(&[7u8; 32])
     }
 
     fn probe() -> PunchMessage {
-        PunchMessage::Probe {
-            timestamp: 12345,
-            sender_pubkey: [7u8; 32],
-            provenance_hash: [9u8; 32],
-            signature: [3u8; 64],
-        }
+        PunchMessage::Probe { timestamp: 12345, sender_pubkey: key().public.to_bytes(), ask: [9u8; 32] }
     }
 
     fn ack(addr: &str) -> PunchMessage {
-        PunchMessage::ProbeAck {
-            timestamp: 12345,
-            responder_pubkey: [7u8; 32],
-            provenance_hash: [9u8; 32],
-            signature: [3u8; 64],
-            observed_addr: addr.parse().unwrap(),
-        }
-    }
-
-    /// If this fails, deployed photon builds can no longer punch with this one. Fix the code,
-    /// not the fixture.
-    #[test]
-    fn probe_matches_the_deployed_wire_format() {
-        assert_eq!(hex(&probe().to_vsf_bytes().unwrap()), GOLDEN_PROBE);
-    }
-
-    #[test]
-    fn ack_matches_the_deployed_wire_format() {
-        assert_eq!(hex(&ack("203.0.113.9:4383").to_vsf_bytes().unwrap()), GOLDEN_ACK_V4);
-        assert_eq!(hex(&ack("[2001:db8::1]:4383").to_vsf_bytes().unwrap()), GOLDEN_ACK_V6);
+        PunchMessage::ProbeAck { timestamp: 12345, responder_pubkey: key().public.to_bytes(), ask: [9u8; 32], observed_addr: addr.parse().unwrap() }
     }
 
     #[test]
     fn every_message_round_trips() {
         for m in [probe(), ack("203.0.113.9:4383"), ack("[2001:db8::1]:4383")] {
-            let bytes = m.to_vsf_bytes().unwrap();
+            let bytes = m.to_vsf_bytes(&key()).unwrap();
             assert_eq!(PunchMessage::from_vsf_bytes(&bytes).unwrap(), Some(m));
+        }
+    }
+
+    /// The device a reader sees is the one that signed, whatever the variant's own key field said.
+    #[test]
+    fn the_signer_is_the_sender() {
+        let lying = PunchMessage::Probe { timestamp: 1, sender_pubkey: [1u8; 32], ask: [2u8; 32] };
+        let Some(PunchMessage::Probe { sender_pubkey, .. }) = PunchMessage::from_vsf_bytes(&lying.to_vsf_bytes(&key()).unwrap()).unwrap() else { panic!("not a probe") };
+        assert_eq!(sender_pubkey, key().public.to_bytes());
+    }
+
+    /// NET-04: the signature covers the whole file, so no byte of a captured message can be changed, its stamp included.
+    #[test]
+    fn a_changed_byte_anywhere_is_refused() {
+        for m in [probe(), ack("203.0.113.9:4383")] {
+            let good = m.to_vsf_bytes(&key()).unwrap();
+            for at in 4..good.len() {
+                let mut bad = good.clone();
+                bad[at] ^= 1;
+                assert!(!matches!(PunchMessage::from_vsf_bytes(&bad), Ok(Some(_))), "byte {at} changed and the message was still taken");
+            }
         }
     }
 
     #[test]
     fn a_probe_is_a_full_vsf_file() {
-        assert!(probe().to_vsf_bytes().unwrap().starts_with(b"R\xC3\x85"));
+        assert!(probe().to_vsf_bytes(&key()).unwrap().starts_with(b"R\xC3\x85"));
     }
 
-    /// A valid VSF file that isn't a punch message is not an error — photon shares one socket across several message families and must pass non-punch traffic to its own dispatch.
+    /// A valid VSF file that isn't a punch message is not an error — photon shares one socket across several message families and must pass non-punch traffic to its own decoder.
     #[test]
     fn a_foreign_section_decodes_to_none_rather_than_erroring() {
-        let other = VsfBuilder::new()
-            .creation_time_oscillations(1)
-            .add_section("pong", vec![])
-            .build()
-            .unwrap();
+        let other = VsfBuilder::new().creation_time_oscillations(1).add_section("pong", vec![]).build().unwrap();
         assert_eq!(PunchMessage::from_vsf_bytes(&other).unwrap(), None);
+    }
+
+    /// The form of before the flag day (the signature over a header hash alone) is not read.
+    #[test]
+    fn the_header_signed_form_is_refused() {
+        let old = VsfBuilder::new().creation_time_oscillations(1).provenance_hash([9u8; 32]).signature_ed25519(key().public.to_bytes(), key().sign(&[9u8; 32]).to_bytes()).add_section("punch", vec![]).build().unwrap();
+        assert!(PunchMessage::from_vsf_bytes(&old).is_err());
     }
 
     #[test]
