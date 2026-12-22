@@ -37,7 +37,42 @@ pub trait FleetSealer {
 
 // ── helpers ──
 
+/// WHICH CHAIN A HANDLE MEANS HERE (photon docs/identity-anchor.md, "fgtw.org keeping claims"): the genesis this process holds for a handle whose chain is a kept claim's newer one, as `(handle proof, genesis)`.
+/// A handle with nothing here means its own chain, which is every handle nobody claimed against. A short list searched in order: a process holds its own identity and its contacts', and a claimed chain among them is rare.
+static GENERATIONS: std::sync::Mutex<Vec<([u8; 32], [u8; 32])>> = std::sync::Mutex::new(Vec::new());
+
+/// Say that `handle_proof` means the claimed chain founded at `genesis` (or, with `None`, the handle's own chain again): our own identity when this device is on a claim's newer chain, a contact once the person here accepted their claim.
+/// Every read of that handle that carries no signature then names the genesis, and the seed answers from the claimed chain's own place. A signed request needs nothing: the seed finds the chain by the signing device.
+pub fn set_generation(handle_proof: &[u8; 32], genesis: Option<[u8; 32]>) {
+    let mut held = GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|(hp, _)| hp != handle_proof);
+    if let Some(g) = genesis {
+        held.push((*handle_proof, g));
+    }
+}
+
+/// The genesis set for a handle by [`set_generation`], if any.
+pub fn generation(handle_proof: &[u8; 32]) -> Option<[u8; 32]> {
+    GENERATIONS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(hp, _)| hp == handle_proof).map(|(_, g)| *g)
+}
+
+/// A request for a handle whose chain here is a claimed one names that chain's genesis (`gen`), so the seed answers from its place. Any other request is returned as it came.
+fn naming_generation(mut section: vsf::VsfSection) -> vsf::VsfSection {
+    let named = match section.get_field("hp").and_then(|f| f.values.first()) {
+        // WHY/PROOF: the field is this crate's own, always 32 bytes; `try_from` keeps a future caller's mistake from being a panic on the slice.
+        Some(VsfType::hP(b)) => <[u8; 32]>::try_from(b.as_slice()).ok().and_then(|hp| generation(&hp)),
+        _ => None,
+    };
+    if let Some(g) = named {
+        if section.get_field("gen").is_none() {
+            section.add_field("gen", VsfType::hb(g.to_vec()));
+        }
+    }
+    section
+}
+
 fn unsigned_req(section: vsf::VsfSection) -> Result<Vec<u8>, String> {
+    let section = naming_generation(section);
     // Default build carries hp + hb, so even unsigned requests are verifiable documents.
     vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::now_oscillations())
@@ -100,6 +135,120 @@ pub fn fetch<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32]) -> Result<Option<
         return Err(format!("FGTW transport {}", resp.status));
     }
     Ok(Some(MembershipBlob::from_vsf_bytes(&resp.body)?))
+}
+
+// ── Mint claims (src/mint.rs) ──
+
+/// One claim kept under a handle, as the seed lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimRow {
+    /// The newer chain's genesis hash: what [`mint_claim_get`] fetches it by.
+    pub new: [u8; 32],
+    /// The claim's identity ([`crate::mint::Claim::id`]).
+    pub id: [u8; 32],
+    /// How many devices of the older chain object.
+    pub objections: usize,
+}
+
+/// Post a mint document that is its own request (a claim, an objection, a withdrawal) and take the seed's `mint_ack`. A refusal comes back as the seed's reason and detail.
+fn mint_post<T: FgtwTransport>(t: &T, doc: Vec<u8>, op: &str) -> Result<(), String> {
+    let resp = t.post(doc)?;
+    if let Some((reason, detail)) = error_frame(&resp.body) {
+        return Err(format!("fgtw {op} {reason}: {detail}"));
+    }
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("FGTW transport {}", resp.status));
+    }
+    match parse_section(&resp.body) {
+        Ok((name, _)) if name == "mint_ack" => Ok(()),
+        Ok((name, _)) => Err(format!("fgtw {op}: answered {name}, not mint_ack")),
+        Err(e) => Err(format!("fgtw {op}: unreadable answer ({e})")),
+    }
+}
+
+/// File a claim ([`crate::mint::claim`]'s bytes) with the seed, which keeps it beside the older chain and stores the newer chain at its own place.
+pub fn mint_claim_put<T: FgtwTransport>(t: &T, claim: &[u8]) -> Result<(), String> {
+    mint_post(t, claim.to_vec(), "mint_claim")
+}
+
+/// File an older device's objection ([`crate::mint::objection`]'s bytes) beside the claim it names.
+pub fn mint_objection_put<T: FgtwTransport>(t: &T, objection: &[u8]) -> Result<(), String> {
+    mint_post(t, objection.to_vec(), "mint_objection")
+}
+
+/// Take a claim back ([`crate::mint::withdrawal`]'s bytes): the founder's own act.
+pub fn mint_withdraw<T: FgtwTransport>(t: &T, withdrawal: &[u8]) -> Result<(), String> {
+    mint_post(t, withdrawal.to_vec(), "mint_withdrawal")
+}
+
+/// One unsigned mint read: the answer's bytes, `None` for `not_found`.
+fn mint_read<T: FgtwTransport>(t: &T, section: vsf::VsfSection, op: &str) -> Result<Option<Vec<u8>>, String> {
+    // Built here, never thru `unsigned_req`: a claim is filed under the handle itself, whichever chain this process means by it.
+    let req = vsf::VsfBuilder::new().creation_time_oscillations(crate::now_oscillations()).add_section_direct(section).build().map_err(|e| format!("fgtw request build: {e}"))?;
+    let resp = t.post(req)?;
+    if is_error(&resp.body, "not_found") {
+        return Ok(None);
+    }
+    if let Some((reason, detail)) = error_frame(&resp.body) {
+        return Err(format!("fgtw {op} {reason}: {detail}"));
+    }
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("FGTW transport {}", resp.status));
+    }
+    Ok(Some(resp.body))
+}
+
+fn take32(v: Option<&VsfType>) -> Option<[u8; 32]> {
+    match v {
+        // WHY/PROOF: the length is the seed's word; `try_from` refuses any other, where copying 32 bytes would panic on a short one.
+        Some(VsfType::hb(b)) | Some(VsfType::ke(b)) | Some(VsfType::hP(b)) => <[u8; 32]>::try_from(b.as_slice()).ok(),
+        _ => None,
+    }
+}
+
+/// The claims the seed keeps under a handle. Empty for a handle nobody claimed against. Each is proved by fetching it and weighing it ([`mint_claim_get`], [`crate::mint::weigh`]); this list proves nothing.
+pub fn mint_claims<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32]) -> Result<Vec<ClaimRow>, String> {
+    let mut section = vsf::VsfSection::new("mint_claims_get");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    let Some(body) = mint_read(t, section, "mint_claims_get")? else { return Ok(Vec::new()) };
+    let (_, listed) = parse_section(&body)?;
+    let mut out = Vec::new();
+    for field in listed.get_fields("claim") {
+        // A row the seed sent short or mistyped is skipped, never a failure of the rows beside it.
+        let (Some(new), Some(id), Some(objections)) = (take32(field.values.first()), take32(field.values.get(1)), field.values.get(2).and_then(|v| v.as_usize())) else { continue };
+        out.push(ClaimRow { new, id, objections });
+    }
+    Ok(out)
+}
+
+/// One kept claim by its handle and newer genesis, read but not weighed; `None` when the seed keeps none.
+pub fn mint_claim_get<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32], new: &[u8; 32]) -> Result<Option<crate::mint::Claim>, String> {
+    let mut section = vsf::VsfSection::new("mint_claim_get");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    section.add_field("new", VsfType::hb(new.to_vec()));
+    match mint_read(t, section, "mint_claim_get")? {
+        Some(body) => crate::mint::Claim::from_vsf_bytes(&body).map(Some).map_err(|e| format!("fgtw mint_claim_get: not a claim ({e:?})")),
+        None => Ok(None),
+    }
+}
+
+/// The devices of the older chain that object to a claim, each proved by fetching its objection ([`mint_objection_get`], [`crate::mint::objects`]).
+pub fn mint_objectors<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32], claim: &[u8; 32]) -> Result<Vec<[u8; 32]>, String> {
+    let mut section = vsf::VsfSection::new("mint_objections_get");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    section.add_field("claim", VsfType::hb(claim.to_vec()));
+    let Some(body) = mint_read(t, section, "mint_objections_get")? else { return Ok(Vec::new()) };
+    let (_, listed) = parse_section(&body)?;
+    Ok(listed.get_fields("dk").into_iter().filter_map(|f| take32(f.values.first())).collect())
+}
+
+/// One device's objection to a claim as the document it signed, for [`crate::mint::objects`]; `None` when the seed keeps none.
+pub fn mint_objection_get<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32], claim: &[u8; 32], device: &[u8; 32]) -> Result<Option<Vec<u8>>, String> {
+    let mut section = vsf::VsfSection::new("mint_objection_get");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    section.add_field("claim", VsfType::hb(claim.to_vec()));
+    section.add_field("dk", VsfType::ke(device.to_vec()));
+    mint_read(t, section, "mint_objection_get")
 }
 
 /// Whether the seed's registry holds `device_key` for an identity other than `handle_proof` (`device_owner_get`): asked before a device offers to mint or join, so a device another fleet still claims says so at once instead of failing at the genesis (2026-11-09). The answer never says whose.
@@ -614,7 +763,8 @@ fn signed_req<T: FgtwTransport>(t: &T, device_key: &impl crate::pq::FleetSigner,
     let unsigned = vsf::VsfBuilder::new()
         .creation_time_oscillations(crate::now_oscillations())
         .signed_only_eggs(VsfType::ke(device_key.keypair().public.to_bytes().to_vec()), &crate::pq::reserve_eggs(crate::pq::envelope_mask(device_key)))
-        .add_section_direct(section)
+        // A member's request needs no genesis, since the seed finds its chain by the signer; a joiner is in no chain yet, and this is how its bind request reaches the claimed chain it was shown.
+        .add_section_direct(naming_generation(section))
         .build()
         .map_err(|e| format!("{what} build: {e}"))?;
     let signed = crate::pq::sign_envelope(unsigned, device_key).map_err(|e| format!("{what} sign: {e}"))?;
@@ -1577,6 +1727,32 @@ mod tests {
         let forked = current_fleet_adopting(&serve, &hp, Some(&next.chain)).unwrap().unwrap();
         assert_eq!(forked.verdict, Adoption::Fork);
         assert!(!forked.verdict.lands());
+    }
+
+    /// A handle set to a claimed chain's genesis names it in every request for that handle, signed or not, and in no request for another handle; a claim's own listing never does, since claims are filed under the handle itself.
+    #[test]
+    fn a_handle_on_a_claimed_chain_names_its_genesis() {
+        struct Capture(std::cell::RefCell<Vec<Vec<u8>>>);
+        impl FgtwTransport for Capture {
+            fn post(&self, body: Vec<u8>) -> Result<FgtwResponse, String> {
+                self.0.borrow_mut().push(body);
+                Ok(FgtwResponse { status: 500, body: Vec::new() })
+            }
+        }
+        let gen_of = |body: &[u8]| parse_section(body).ok().and_then(|(_, s)| take32(s.get_field("gen").and_then(|f| f.values.first())));
+        // Handles no other test uses: the table is the process's.
+        let (claimed, plain, genesis) = ([0xc1; 32], [0xc2; 32], [0xc3; 32]);
+        let t = Capture(std::cell::RefCell::new(Vec::new()));
+        let device = Keypair::from_seed(&[4u8; 32]);
+        set_generation(&claimed, Some(genesis));
+        let _ = fetch(&t, &claimed);
+        let _ = fetch(&t, &plain);
+        let _ = bindreq_withdraw(&t, &device, &claimed);
+        let _ = mint_claims(&t, &claimed);
+        set_generation(&claimed, None);
+        let _ = fetch(&t, &claimed);
+        let sent = t.0.borrow();
+        assert_eq!(sent.iter().map(|b| gen_of(b)).collect::<Vec<_>>(), vec![Some(genesis), None, Some(genesis), None, None]);
     }
 
     /// Field 2026-12-21: a transport failure fetching the fan-out was read as "no fan-out", and the device minted a new fleet key over a live one — 2798 revisions, siblings' sealed state unreadable. A failed fetch must come back as the error it is, with nothing posted.
