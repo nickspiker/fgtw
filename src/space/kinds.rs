@@ -437,8 +437,41 @@ pub const KIST_ANSWER_BEHIND: Kind = Kind {
     reads: "(bool, i64): granted while the kist is not in front, and the entry's stamp as when; a no while unset",
 };
 
+/// One field of the person's contact card (crate::card; owner, 2026-12-22): its text, as the You page shows it.
+/// The label is the field's slug, ASCII; a field the person named themselves keeps its shown name as a field of its own beside it.
+pub const CARD_FIELD: Kind = Kind {
+    what: "card field",
+    id_parts: &[p("the field's label", "a")],
+    value_parts: &[p("the field's text", "x")],
+    reads: "(String, String, i64): label, text, the stamp it was set at",
+};
+
+/// The key one card field is sealed under in the document the person's contacts carry (crate::card): minted on first use, replaced when the field is un-shared with anyone.
+pub const CARD_FIELD_KEY: Kind = Kind {
+    what: "card field key",
+    id_parts: &[p("the field's label", "a")],
+    value_parts: &[p("the field's key", "kc")],
+    reads: "[u8; 32]",
+};
+
+/// Whether the person shares one card field with one contact (crate::card).
+pub const CARD_SHARE: Kind = Kind {
+    what: "card share",
+    id_parts: &[p("the contact's handle proof", "hP"), p("the field's label", "a")],
+    value_parts: &[p("shared, 1 or 0", "u")],
+    reads: "Option<bool>: none while the person never chose for that contact",
+};
+
+/// Whether a contact the person newly meets is handed one card field (crate::card).
+pub const CARD_SHARE_DEFAULT: Kind = Kind {
+    what: "card share default",
+    id_parts: &[p("the field's label", "a")],
+    value_parts: &[p("handed to new contacts, 1 or 0", "u")],
+    reads: "Option<bool>: none while the person never chose",
+};
+
 /// Every kind, in the order they were added.
-pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK, &KIST_MAY_ASK_AGAIN, &PLACE_DEPTH, &KIST_ANSWER_BEHIND];
+pub const ALL: &[&Kind] = &[&KIST, &KIST_ANSWER, &RIGHT_DEFAULT, &DECK_PLACE, &DECK_VIEW, &DECK_SYNC, &FLEET_DEPARTURE, &TIME_ZONE, &LANGUAGE, &DEVELOPER_PIN, &DO_NOT_DISTURB, &PERSON, &KIST_PEOPLE, &CHOSEN_PERSON, &NUMBER_BASE, &SELF, &PERSON_KEY, &IMAGE_VIEWER_HDR_ROLLOFF, &IMAGE_VIEWER_FRAME_INFO, &KEPT_NFC_TAG, &REQUIRE_ATTEST, &KEYBOARD_LAYOUT, &DISPLAY_WHITE, &THEME, &APP_SCALE, &DISPLAY_DITHER, &LIGHT_SCOPE, &SOUND_MODE, &SOUND_CLASS_LEVEL, &SOUND_IN_SILENT, &SOUND_IN_DO_NOT_DISTURB, &KIST_SOUND, &HELM_BUTTONS, &PROXIMITY_WAKE, &TORCH_LEVEL, &TORCH_STROBE, &TORCH_DUTY, &TORCH_TIMEOUT, &SOUND_ALERTS_FOLLOW_MEDIA, &WIFI_NETWORK, &KIST_MAY_ASK_AGAIN, &PLACE_DEPTH, &KIST_ANSWER_BEHIND, &CARD_FIELD, &CARD_FIELD_KEY, &CARD_SHARE, &CARD_SHARE_DEFAULT];
 
 /// The registry's kind whose id under `key` is `kind`; None for a kind this build does not know (a later build's, kept as it is).
 pub fn find(key: &KindKey, kind: &[u8; 32]) -> Option<&'static Kind> {

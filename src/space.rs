@@ -441,6 +441,26 @@ pub fn seal(doc: &[u8], handle_proof: &[u8; 32], fleet_key: &[u8; 32]) -> Result
     Ok(Sealed { kfp, wrap })
 }
 
+/// [`seal`] with the nonce derived from the key and the document: the same document under the same key gives the same bytes.
+/// For a sealed space that is itself part of a signed document whose content is compared by digest (crate::card): a fresh nonce there would make every build look like a change.
+/// The caller hands a document that is itself fixed for a fixed space ([`Space::to_doc`] at [`Space::newest`]); two different documents never share a nonce short of a hash collision.
+#[cfg(feature = "fanout")]
+pub fn seal_fixed(doc: &[u8], handle_proof: &[u8; 32], fleet_key: &[u8; 32]) -> Result<Sealed, String> {
+    use chacha20poly1305::aead::{Aead, Payload};
+    use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
+    let kfp = crate::fanout::fleet_key_fingerprint(fleet_key);
+    let mut aad = handle_proof.to_vec();
+    aad.extend_from_slice(&kfp);
+    let mut h = blake3::Hasher::new_keyed(&blake3::derive_key("fgtw identity space fixed nonce 2026-12-22", fleet_key));
+    h.update(&aad);
+    h.update(doc);
+    let nonce: [u8; 24] = h.finalize().as_bytes()[..24].try_into().unwrap();
+    let ct = XChaCha20Poly1305::new((&space_key(fleet_key)).into()).encrypt((&nonce).into(), Payload { msg: doc, aad: &aad }).map_err(|_| "space: seal failed".to_string())?;
+    let mut wrap = nonce.to_vec();
+    wrap.extend_from_slice(&ct);
+    Ok(Sealed { kfp, wrap })
+}
+
 /// Open a sealed space for fleet `handle_proof` under `fleet_key`: refused when it was sealed under another key (the fingerprint), for another fleet, or altered.
 #[cfg(feature = "fanout")]
 pub fn open(sealed: &Sealed, handle_proof: &[u8; 32], fleet_key: &[u8; 32]) -> Result<Vec<u8>, String> {

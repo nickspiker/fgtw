@@ -182,6 +182,10 @@ pub mod space;
 /// The person's number base and language as facts of their identity space: one reader and writer each, shared by ferros and Photon. no_std.
 pub mod prefs;
 
+/// The person's contact card and the signed document their contacts carry for them: the sealed identity space, one sealed value per card field, one sealed slot of field keys per contact. Behind `profile` (a field's text is VSF `x`).
+#[cfg(feature = "profile")]
+pub mod card;
+
 /// A kist's alias (ferros docs/FACETS.md): the one derivation of a kist's per-person seed from the person key and the kist's identity, and the keys a kist makes from it. no_std, BLAKE3 only; the bundle behind `sign`.
 pub mod alias;
 
