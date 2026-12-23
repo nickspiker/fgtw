@@ -300,6 +300,11 @@ pub trait FleetSigner {
     fn eggs(&self, msg: &[u8], schemes: scheme::Mask) -> Vec<Egg>;
     /// The public bundle to put on a `Declare`. `None` for an Ed25519-only signer, which has nothing beyond the device key the chain already knows.
     fn bundle(&self) -> Option<KeyBundle>;
+    /// What this signer states of the hardware it runs on, as a chain op carries it: the plate (or a ferros anchor's key) and its kind ([`crate::fleet::plate`]).
+    /// A remove, a lock, an unlock and a checkpoint record it beside the signature (owner, 2026-12-23: the plate is recorded at every modify); a signer that is not a device's own states nothing, which is the default.
+    fn hardware(&self) -> (Option<[u8; 32]>, u8) {
+        (None, crate::fleet::plate::UNSTATED)
+    }
 }
 
 impl FleetSigner for crate::keys::Keypair {

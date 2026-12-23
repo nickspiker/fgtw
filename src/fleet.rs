@@ -187,6 +187,8 @@ const SIGNING_DOMAIN_V2: &[u8] = b"PHOTON_FLEET_OP_v2";
 const SIGNING_DOMAIN_V3: &[u8] = b"PHOTON_FLEET_OP_v3";
 /// v4 = v3 plus the plate's KIND, one byte after the plate frame on the same kinds (2026-11-02). The kind says what hardware the plate names, and the reader derives the device's assurance level from it; v3 is never minted again.
 const SIGNING_DOMAIN_V4: &[u8] = b"PHOTON_FLEET_OP_v4";
+/// v5 = v4 with the plate frame and the kind byte on EVERY op kind (owner, 2026-12-23: the plate is recorded at every modify). On a remove, a lock, an unlock or a checkpoint they are the SIGNING device's own: a device speaks for its own hardware and no other.
+const SIGNING_DOMAIN_V5: &[u8] = b"PHOTON_FLEET_OP_v5";
 
 /// What a device's plate names, as the device states it (see [`FleetOp::plate_kind`]). The vocabulary is the chain's; `tohu` reports the source and the app maps it here.
 pub mod plate {
@@ -293,8 +295,10 @@ pub enum OpVersion {
     V2 = 2,
     /// v2 plus the subject's plate, framed after the bundle on genesis, add and declare. Minted for one day; kept so that day's ops fold.
     V3 = 3,
-    /// v3 plus the plate's kind byte after the plate frame. What every plated or kind-stating op is minted as.
+    /// v3 plus the plate's kind byte after the plate frame. What every plated or kind-stating genesis, add and declare is minted as.
     V4 = 4,
+    /// v4 with the plate and its kind on any op kind. What a remove, a lock, an unlock or a checkpoint is minted as when its signer states its hardware; one stating nothing stays v2.
+    V5 = 5,
 }
 
 impl OpVersion {
@@ -304,6 +308,7 @@ impl OpVersion {
             OpVersion::V2 => SIGNING_DOMAIN_V2,
             OpVersion::V3 => SIGNING_DOMAIN_V3,
             OpVersion::V4 => SIGNING_DOMAIN_V4,
+            OpVersion::V5 => SIGNING_DOMAIN_V5,
         }
     }
 
@@ -313,13 +318,24 @@ impl OpVersion {
             2 => Some(OpVersion::V2),
             3 => Some(OpVersion::V3),
             4 => Some(OpVersion::V4),
+            5 => Some(OpVersion::V5),
             _ => None,
         }
     }
 
     /// Whether this version's preimage covers a plate (v3 and later).
     fn plated(self) -> bool {
-        matches!(self, OpVersion::V3 | OpVersion::V4)
+        matches!(self, OpVersion::V3 | OpVersion::V4 | OpVersion::V5)
+    }
+
+    /// Whether this version's preimage covers the plate's kind byte (v4 and later).
+    fn kinded(self) -> bool {
+        matches!(self, OpVersion::V4 | OpVersion::V5)
+    }
+
+    /// Whether an op of `kind` under this version has the plate frame in its preimage: the kinds that name a device from v3, every kind under v5.
+    fn carries_plate(self, kind: OpKind) -> bool {
+        self.plated() && (plate_kind_op(kind) || self == OpVersion::V5)
     }
 
     /// Whether this version frames its preimage (v2 and later); v1 appends the single Ed25519 consent bare.
@@ -328,7 +344,16 @@ impl OpVersion {
     }
 }
 
-/// The op kinds a plate may ride on: the ones that name a device by its own hand or its sponsor's.
+/// What `signer` states of its own hardware on a remove, a lock, an unlock or a checkpoint: a v5 op, which no build from before the one identity flag day parses, so nothing is stated until the move's switch is thrown ([`crate::pq::LATTICE_MOVE`]).
+fn stated_at_modify(signer: &impl crate::pq::FleetSigner) -> (Option<[u8; 32]>, u8) {
+    if crate::pq::LATTICE_MOVE {
+        signer.hardware()
+    } else {
+        (None, plate::UNSTATED)
+    }
+}
+
+/// The op kinds a plate rides on under v3 and v4: the ones that name a device by its own hand or its sponsor's. Under v5 the signer's own rides every other kind too.
 fn plate_kind_op(kind: OpKind) -> bool {
     matches!(kind, OpKind::Genesis | OpKind::Add | OpKind::Declare)
 }
@@ -469,9 +494,10 @@ impl FleetOp {
             frame_into(&mut b, &bytes);
         }
         // The plate, v3 and later, kind-gated like the bundle, framed so an absent plate (empty frame) and a present one can never collide; v2 bytes stay byte-identical. v4 adds the plate's kind byte after it.
-        if self.version.plated() && plate_kind_op(self.kind) {
+        // v5 carries both on every kind; v4 and v3 bytes stay byte-identical.
+        if self.version.carries_plate(self.kind) {
             frame_into(&mut b, self.plate.as_ref().map(|p| p.as_slice()).unwrap_or(&[]));
-            if self.version == OpVersion::V4 {
+            if self.version.kinded() {
                 b.push(self.plate_kind);
             }
         }
@@ -627,9 +653,9 @@ pub enum FoldError {
     CheckpointOutOfSequence { index: usize },
     /// Bundle fields on an op kind that never carries them — only Add and Declare do.
     StrayBundle { index: usize },
-    /// A plate on an op kind that never carries one (only genesis, add and declare do), or under a version whose signature does not cover it (v3 and later do).
+    /// A plate on an op whose signature does not cover it: before v3, or on a kind other than genesis, add and declare before v5.
     StrayPlate { index: usize },
-    /// A plate kind on an op kind that never carries one, under a version whose signature does not cover it (only v4 does), or one this build does not know.
+    /// A plate kind on an op whose signature does not cover it (before v4, or on a kind other than genesis, add and declare before v5), or one this build does not know.
     StrayPlateKind { index: usize },
     /// A declared scheme mask that is internally impossible: missing Ed25519 (every device has it), naming a scheme this build cannot verify, or claiming schemes with no commitment to the keys behind them.
     BadBundle { index: usize },
@@ -764,28 +790,30 @@ impl MembershipBlob {
             if !matches!(op.kind, OpKind::Add | OpKind::Declare) && op.bundle.is_some() {
                 return Err(FoldError::StrayBundle { index: i });
             }
-            // A plate rides only the kinds that name a device, and only under v3, the one preimage that covers it; anywhere else it would be an unsigned claim.
-            if op.plate.is_some() && (!plate_kind_op(op.kind) || !op.version.plated()) {
+            // A plate rides only where the preimage covers it (the kinds that name a device from v3, every kind under v5); anywhere else it would be an unsigned claim.
+            if op.plate.is_some() && !op.version.carries_plate(op.kind) {
                 return Err(FoldError::StrayPlate { index: i });
             }
-            if op.plate_kind != plate::UNSTATED && (!plate_kind_op(op.kind) || op.version != OpVersion::V4 || !plate::known(op.plate_kind)) {
+            if op.plate_kind != plate::UNSTATED && (!op.version.kinded() || !op.version.carries_plate(op.kind) || !plate::known(op.plate_kind)) {
                 return Err(FoldError::StrayPlateKind { index: i });
             }
+            // Whose hardware the op states: the device it names on a genesis, an add (the joiner's, under its own consent) and a declare; the device that signed it on every other kind, since no device speaks for another's hardware.
+            let stated_by = if plate_kind_op(op.kind) { op.device_pubkey } else { op.signer_pubkey };
             if let Some(p) = op.plate {
-                match plate_at.get(&op.device_pubkey) {
+                match plate_at.get(&stated_by) {
                     Some(&at) => plates[at].1 = p,
                     None => {
-                        plate_at.insert(op.device_pubkey, plates.len());
-                        plates.push((op.device_pubkey, p));
+                        plate_at.insert(stated_by, plates.len());
+                        plates.push((stated_by, p));
                     }
                 }
             }
             if op.plate_kind != plate::UNSTATED {
-                match kind_at.get(&op.device_pubkey) {
+                match kind_at.get(&stated_by) {
                     Some(&at) => kinds[at].1 = op.plate_kind,
                     None => {
-                        kind_at.insert(op.device_pubkey, kinds.len());
-                        kinds.push((op.device_pubkey, op.plate_kind));
+                        kind_at.insert(stated_by, kinds.len());
+                        kinds.push((stated_by, op.plate_kind));
                     }
                 }
             }
@@ -1252,7 +1280,8 @@ impl MembershipBlob {
         let hp = self.ops[0].handle_proof;
         let me = signer.keypair().public.to_bytes();
         let sign_with = self.declared_mask(&me);
-        let op = sign_op(signer, hp, self.head(), kind, device, eagle_time, me, [0u8; 32], None, None, None, None, sign_with);
+        let (plate, plate_kind) = stated_at_modify(signer);
+        let op = sign_op_plated(signer, hp, self.head(), kind, device, eagle_time, me, [0u8; 32], None, None, None, None, plate, plate_kind, sign_with);
         self.ops.push(op);
     }
 
@@ -1334,21 +1363,8 @@ impl MembershipBlob {
         let sign_with: scheme::Mask = self.declared_mask(&device_key.keypair().public.to_bytes());
         let hp = self.handle_proof().unwrap_or([0u8; 32]);
         let pk = device_key.keypair().public.to_bytes();
-        let op = sign_op(
-            device_key,
-            hp,
-            self.head(),
-            OpKind::Remove,
-            pk,
-            eagle_time,
-            pk,
-            [0u8; 32],
-            None,
-            None,
-            None,
-            None,
-            sign_with,
-        );
+        let (plate, plate_kind) = stated_at_modify(device_key);
+        let op = sign_op_plated(device_key, hp, self.head(), OpKind::Remove, pk, eagle_time, pk, [0u8; 32], None, None, None, None, plate, plate_kind, sign_with);
         self.ops.push(op);
     }
 
@@ -1356,21 +1372,9 @@ impl MembershipBlob {
     pub fn remove_consented(&mut self, approver_key: &impl crate::pq::FleetSigner, leaving: [u8; 32], eagle_time: i64, consent_t: i64, consent: Vec<Egg>) {
         let sign_with: scheme::Mask = self.declared_mask(&approver_key.keypair().public.to_bytes());
         let hp = self.handle_proof().unwrap_or([0u8; 32]);
-        let op = sign_op(
-            approver_key,
-            hp,
-            self.head(),
-            OpKind::Remove,
-            leaving,
-            eagle_time,
-            approver_key.keypair().public.to_bytes(),
-            [0u8; 32],
-            None,
-            Some((consent_t, consent)),
-            None,
-            None,
-            sign_with,
-        );
+        // The plate stated is the approver's own, the device signing; the leaver's is whatever the chain already holds for it.
+        let (plate, plate_kind) = stated_at_modify(approver_key);
+        let op = sign_op_plated(approver_key, hp, self.head(), OpKind::Remove, leaving, eagle_time, approver_key.keypair().public.to_bytes(), [0u8; 32], None, Some((consent_t, consent)), None, None, plate, plate_kind, sign_with);
         self.ops.push(op);
     }
 
@@ -1379,21 +1383,8 @@ impl MembershipBlob {
         let sign_with: scheme::Mask = self.declared_mask(&device_key.keypair().public.to_bytes());
         let hp = self.handle_proof().unwrap_or([0u8; 32]);
         let pk = device_key.keypair().public.to_bytes();
-        let op = sign_op(
-            device_key,
-            hp,
-            self.head(),
-            OpKind::Checkpoint,
-            pk,
-            eagle_time,
-            pk,
-            [0u8; 32],
-            None,
-            None,
-            Some((k, commit, fanout_epoch)),
-            None,
-            sign_with,
-        );
+        let (plate, plate_kind) = stated_at_modify(device_key);
+        let op = sign_op_plated(device_key, hp, self.head(), OpKind::Checkpoint, pk, eagle_time, pk, [0u8; 32], None, None, Some((k, commit, fanout_epoch)), None, plate, plate_kind, sign_with);
         self.ops.push(op);
     }
 
@@ -1712,8 +1703,12 @@ fn sign_op_plated(
     let (consent_t, consent) = consent.unwrap_or((0, Vec::new()));
     let (ckpt_k, ckpt_commit, ckpt_fanout_epoch) = checkpoint.unwrap_or((0, [0u8; 32], 0));
     let mut op = FleetOp {
-        // Newly minted ops are v2 — framed preimages, the shape multi-scheme eggs need — or v4 when they state a plate or its kind. Existing ops keep whatever version they were written under.
-        version: if plate.is_some() || plate_kind != plate::UNSTATED { OpVersion::V4 } else { OpVersion::V2 },
+        // Newly minted ops are v2 — framed preimages, the shape multi-scheme eggs need — or, when they state a plate or its kind, v4 on the kinds that name a device and v5 on every other. Existing ops keep whatever version they were written under.
+        version: match (plate.is_some() || plate_kind != plate::UNSTATED, plate_kind_op(kind)) {
+            (false, _) => OpVersion::V2,
+            (true, true) => OpVersion::V4,
+            (true, false) => OpVersion::V5,
+        },
         plate,
         plate_kind,
         bundle,
@@ -1798,9 +1793,9 @@ pub(crate) fn op_field_values(op: &FleetOp) -> Vec<VsfType> {
     if let (OpKind::Add | OpKind::Declare, Some(bundle)) = (op.kind, &op.bundle) {
         values.push(VsfType::ge(bundle.to_bytes()));
     }
-    // GENESIS / ADD / DECLARE: v4 first writes the plate's kind as a `u`, always, so its position is fixed; then the plate as one `hb` when there is one, which the egg tail's leading `u` can never be mistaken for.
-    if plate_kind_op(op.kind) {
-        if op.version == OpVersion::V4 {
+    // GENESIS / ADD / DECLARE, and every kind under v5: v4 and later first write the plate's kind as a `u`, always, so its position is fixed; then the plate as one `hb` when there is one, which the egg tail's leading `u` can never be mistaken for.
+    if plate_kind_op(op.kind) || op.version == OpVersion::V5 {
+        if op.version.kinded() {
             values.push(VsfType::u(op.plate_kind as usize, false));
         }
         if let Some(plate) = op.plate {
@@ -1912,9 +1907,9 @@ pub(crate) fn parse_op(all: &[VsfType]) -> Result<FleetOp, String> {
             i += 1;
         }
     }
-    // v4: the plate's kind, a `u` that is REQUIRED on the kinds that carry one, so its position is fixed and the egg tail's leading `u` is never mistaken for it.
+    // v4 and later: the plate's kind, a `u` that is REQUIRED wherever the version carries one (the naming kinds under v4, every kind under v5), so its position is fixed and the egg tail's leading `u` is never mistaken for it.
     let mut plate_kind = plate::UNSTATED;
-    if version == OpVersion::V4 && plate_kind_op(kind) {
+    if version.kinded() && version.carries_plate(kind) {
         plate_kind = match values.get(i) {
             // WHY/PROOF: wire usize; `as u8` truncated it (security audit FGTW-08).
             Some(VsfType::u(k, false)) => u8::try_from(*k).map_err(|_| "fleet op: bad plate kind".to_string())?,
@@ -1922,13 +1917,13 @@ pub(crate) fn parse_op(all: &[VsfType]) -> Result<FleetOp, String> {
                 use vsf::schema::FromVsfType;
                 u8::from_vsf_type(other).map_err(|_| "fleet op: bad plate kind".to_string())?
             }
-            None => return Err("fleet op: a v4 op without its plate kind".into()),
+            None => return Err("fleet op: an op of a version that states a plate kind, without one".into()),
         };
         i += 1;
     }
     // The plate, an `hb` on the kinds that carry one. Refused outright under a version that does not sign it: nothing else did.
     let mut plate = None;
-    if plate_kind_op(kind) {
+    if plate_kind_op(kind) || version == OpVersion::V5 {
         // A plate is a hash (`hb`); a ferros anchor is a key (`ke`) and nothing else under that kind is. The egg tail after it starts with a scheme number, so neither marker is mistaken for it.
         match values.get(i) {
             Some(v @ VsfType::hb(_)) => {
@@ -2738,6 +2733,72 @@ mod tests {
         stray.ops[0].plate = Some(pa);
         assert_eq!(stray.fold(), Err(FoldError::StrayPlate { index: 0 }));
         assert!(MembershipBlob::from_vsf_bytes(&stray.to_vsf_bytes().unwrap()).is_err());
+    }
+
+    /// v5: a checkpoint, a lock and a departure state the SIGNING device's plate and kind, the fold keeps them for that device, and the same fields under a version that does not sign them there are refused.
+    #[test]
+    fn a_modify_states_its_signers_plate() {
+        let (a, b) = bundles();
+        let (apk, bpk) = (pk(a.keypair()), pk(b.keypair()));
+        let (pa, pb) = ([0xA1u8; 32], [0xB1u8; 32]);
+        let mut blob = MembershipBlob::genesis_v2(&a, HP, &SEED, 100);
+        blob.declare(&a, 150);
+        let t = 190;
+        let consent = b.eggs(&bindreq_signing_bytes(&HP, &bpk, t), b.public().mask());
+        blob.add_with(&a, bpk, 200, t, consent, Some(b.public()), None, plate::UNSTATED);
+        assert_eq!(blob.plates().unwrap(), vec![], "nobody has stated a plate yet");
+        // The builders state nothing until the move's switch is thrown, so a checkpoint is v2 as it always was.
+        if !crate::pq::LATTICE_MOVE {
+            let mut plain = blob.clone();
+            plain.checkpoint(&a, 250, 1, [0x11; 32], 1);
+            assert_eq!(plain.ops.last().unwrap().version, OpVersion::V2);
+        }
+        let modify = |blob: &MembershipBlob, signer: &crate::pq::SigningBundle, kind: OpKind, device: [u8; 32], at: i64, ckpt: Option<(u64, [u8; 32], u64)>, plate: Option<[u8; 32]>, plate_kind: u8| {
+            let me = pk(signer.keypair());
+            sign_op_plated(signer, HP, blob.head(), kind, device, at, me, [0u8; 32], None, None, ckpt, None, plate, plate_kind, blob.declared_mask(&me))
+        };
+        // A checkpoint by a states a's plate.
+        let op = modify(&blob, &a, OpKind::Checkpoint, apk, 300, Some((1, [0x11; 32], 1)), Some(pa), plate::TPM_EK);
+        assert_eq!(op.version, OpVersion::V5);
+        blob.ops.push(op);
+        assert_eq!(blob.fold().unwrap(), vec![apk, bpk]);
+        assert_eq!(blob.declared_plate(&apk), Some(pa));
+        assert_eq!(blob.declared_plate_kind(&apk), plate::TPM_EK);
+        // A lock of b by a states a's hardware again, never b's: b's plate stays unknown and nothing is a locked plate.
+        let op = modify(&blob, &a, OpKind::Lock, bpk, 400, None, Some(pa), plate::TPM_EK);
+        blob.ops.push(op);
+        assert_eq!(blob.locked_out().unwrap(), vec![bpk]);
+        assert_eq!(blob.declared_plate(&bpk), None);
+        assert!(blob.locked_plates().unwrap().is_empty());
+        let op = modify(&blob, &a, OpKind::Unlock, bpk, 450, None, None, plate::FILE);
+        blob.ops.push(op);
+        assert_eq!(blob.declared_plate(&apk), Some(pa), "a kind stated with no plate leaves the known plate standing");
+        assert_eq!(blob.declared_plate_kind(&apk), plate::FILE);
+        // b departs by its own hand and states its plate as it goes: the chain keeps it for a device no longer a member.
+        let op = modify(&blob, &b, OpKind::Remove, bpk, 500, None, Some(pb), plate::WIDEVINE);
+        blob.ops.push(op);
+        assert_eq!(blob.fold().unwrap(), vec![apk]);
+        assert_eq!(blob.declared_plate(&bpk), Some(pb));
+        let round = MembershipBlob::from_vsf_bytes(&blob.to_vsf_bytes().unwrap()).unwrap();
+        assert_eq!(round, blob);
+        // The same plate on a checkpoint under v4 or v2 is an unsigned claim, refused in the fold.
+        for version in [OpVersion::V4, OpVersion::V2] {
+            let mut stray = blob.clone();
+            let mut op = modify(&stray, &a, OpKind::Checkpoint, apk, 600, Some((2, [0x22; 32], 1)), Some(pa), plate::TPM_EK);
+            op.version = version;
+            op.sigs = a.eggs(&op.signing_bytes(), stray.declared_mask(&apk));
+            stray.ops.push(op);
+            assert_eq!(stray.fold(), Err(FoldError::StrayPlate { index: 7 }));
+            // The wire has no place for it there and the signature never covered it: the op arrives as the plain checkpoint it was signed as, the claim gone.
+            let arrived = MembershipBlob::from_vsf_bytes(&stray.to_vsf_bytes().unwrap()).unwrap();
+            assert_eq!((arrived.ops[7].plate, arrived.ops[7].plate_kind), (None, plate::UNSTATED));
+            assert_eq!(arrived.fold().unwrap(), vec![apk]);
+        }
+        // A kind this build does not know is malformed under v5 as under v4.
+        let mut odd = blob.clone();
+        let op = modify(&odd, &a, OpKind::Checkpoint, apk, 600, Some((2, [0x22; 32], 1)), None, plate::FERROS + 1);
+        odd.ops.push(op);
+        assert_eq!(odd.fold(), Err(FoldError::StrayPlateKind { index: 7 }));
     }
 
     /// A Declare without a bundle, or carrying a bundle that belongs to a different device, is malformed.
