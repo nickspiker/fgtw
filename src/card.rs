@@ -5,7 +5,10 @@
 //! - **Its card part** is the person's contact card, one sealed value per field, each under that field's own key. The field keys are facts of the space, so only the fleet holds them all.
 //! - **A grant** is one slot per contact: the keys of the fields the person shared with them, sealed under a key only the two friendships' devices derive (the friendship's era key, the owner's choice of 2026-12-22), at an address only they can compute. A carrier sees how many fields and slots there are, never whose a slot is or what a field is.
 //! - **Un-sharing** a field gives it a new key and seals the value again; the slots of everyone still sharing it take the new key. What a contact already read cannot be taken back.
-//! - **Signed** by the person's identity key, so a contact holds the document to the party id it pinned at first-met; the newest stamp wins and a tie goes to the larger content digest.
+//! - **Signed** by one of the person's devices, so a contact holds the document to the devices it knows the person's fleet by; the newest stamp wins and a tie goes to the larger content digest.
+//!   Never by the identity key: that key is made from the handle, which every contact of the person's knows.
+//! - **A first document** is one built by a device that had built none before and had heard of none: it may be poorer than one the person's contacts already carry (a device set up again while every other was quiet).
+//!   It says so, and it never replaces a document already held: the holder hands its own back, the device merges the fleet part into its space, and its next document is no longer a first one.
 //! - **Every seal's nonce is derived** from its key and what it seals, so two devices of the person's that hold the same facts build the same sealed bytes, and the content digest does not move while nothing changed.
 //!
 //! The card's fields in the space are the registry's "card field", "card field key", "card share" and "card share default" ([`crate::space::kinds`]). The name and the avatar pin stay the registry's "self" ([`crate::profile`]); the avatar's image rides the card part under the label [`AVATAR`].
@@ -72,6 +75,16 @@ pub fn set_field(space: &mut Space, key: &KindKey, by: &Key, label: &str, text: 
     let updated = held.map_or(at, |e| at.max(e.updated + 1));
     let value = if text.is_empty() { Vec::new() } else { vec![VsfType::x(text.to_string())] };
     space.put(kinds::CARD_FIELD.entry(key, id, value, updated, *by, text.is_empty()))
+}
+
+/// Whether the space holds any fact for the card field `label`, a cleared one included: what a move from an older store asks before it writes, so a field the person cleared since is never brought back.
+pub fn knows_field(space: &Space, key: &KindKey, label: &str) -> bool {
+    label_id(label).is_some_and(|id| space.get(&kinds::CARD_FIELD.id(key), &id).is_some())
+}
+
+/// Whether the space holds any choice of a default for the card field `label`.
+pub fn knows_share_default(space: &Space, key: &KindKey, label: &str) -> bool {
+    label_id(label).is_some_and(|id| space.get(&kinds::CARD_SHARE_DEFAULT.id(key), &id).is_some())
 }
 
 /// The key the field `label` is sealed under in the carried document; None until one was minted.
@@ -145,9 +158,50 @@ pub fn set_share_default(space: &mut Space, key: &KindKey, by: &Key, label: &str
     space.put(kinds::CARD_SHARE_DEFAULT.entry(key, id, vec![VsfType::u0(on)], updated, *by, false))
 }
 
-/// Whether `contact` is handed the field `label`: the person's choice for that pair, else their default for new contacts, else only the name and the avatar.
+/// Every field the person chose a default for: label, and whether a new contact is handed it.
+pub fn share_defaults(space: &Space, key: &KindKey) -> Vec<(String, bool)> {
+    let kind = kinds::CARD_SHARE_DEFAULT.id(key);
+    space
+        .entries()
+        .iter()
+        .filter(|e| e.kind == kind && !e.gone)
+        .filter_map(|e| match e.id.first() {
+            Some(VsfType::a(a)) => Some((a.as_str().to_string(), flag_of(&e.value)?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every choice the person made for one contact and one field: the contact's handle proof, the label, shared or not.
+pub fn shares(space: &Space, key: &KindKey) -> Vec<(Key, String, bool)> {
+    let kind = kinds::CARD_SHARE.id(key);
+    space
+        .entries()
+        .iter()
+        .filter(|e| e.kind == kind && !e.gone)
+        .filter_map(|e| match (e.id.first(), e.id.get(1)) {
+            // WHY: the fact was written by another device, perhaps a later build; a contact id of another length names nobody here.
+            (Some(VsfType::hP(c)), Some(VsfType::a(a))) => Some((<Key>::try_from(c.as_slice()).ok()?, a.as_str().to_string(), flag_of(&e.value)?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The person met `contact`: every field they marked for new contacts is shared with this one, where they made no choice for the pair yet. True when the space changed.
+/// Run once when a contact is first met; a contact met before the default was set is handed nothing by it.
+pub fn meet(space: &mut Space, key: &KindKey, by: &Key, contact: &Key, now: i64) -> bool {
+    let mut changed = false;
+    for (label, on) in share_defaults(space, key) {
+        if on && shared(space, key, contact, &label).is_none() {
+            changed |= set_shared(space, key, by, contact, &label, true, now);
+        }
+    }
+    changed
+}
+
+/// Whether `contact` is handed the field `label`: the name and the avatar always, any other field only by the person's choice for that pair.
 pub fn hands(space: &Space, key: &KindKey, contact: &Key, label: &str) -> bool {
-    label == NAME || label == AVATAR || shared(space, key, contact, label).or_else(|| share_default(space, key, label)).unwrap_or(false)
+    label == NAME || label == AVATAR || shared(space, key, contact, label) == Some(true)
 }
 
 // ── The carried document ──
@@ -238,9 +292,10 @@ fn sections_of(doc: &[u8]) -> Option<Vec<VsfSection>> {
 
 /// The carried document's digest over what it holds, the signature left out: the person, the fleet part and every sealed field and slot in address order.
 /// A lattice signature is randomized, so two devices signing the same content give different files; this is what a holder compares to know whether it has the newest.
-fn content_digest(hp: &Key, fleet: Option<&Sealed>, fields: &[(Key, Vec<u8>)], grants: &[(Key, Vec<u8>)]) -> Key {
+fn content_digest(hp: &Key, first: bool, fleet: Option<&Sealed>, fields: &[(Key, Vec<u8>)], grants: &[(Key, Vec<u8>)]) -> Key {
     let mut h = blake3::Hasher::new_derive_key("fgtw carried content 2026-12-22");
     h.update(hp);
+    h.update(&[first as u8]);
     let part = |h: &mut blake3::Hasher, at: &[u8], ct: &[u8]| {
         h.update(at);
         h.update(&(ct.len() as u64).to_le_bytes());
@@ -260,10 +315,11 @@ fn content_digest(hp: &Key, fleet: Option<&Sealed>, fields: &[(Key, Vec<u8>)], g
     *h.finalize().as_bytes()
 }
 
-/// Build the carried document of the person `hp`, signed by `signer` (their identity key) and stamped `stamp`.
+/// Build the carried document of the person `hp`, signed by `signer` (one of their devices) and stamped `stamp`.
 /// `fleet` is the sealed space ([`crate::space::seal_fixed`], so the same space gives the same bytes); `fields` is the card with each field's key; each grant names the labels one contact is handed.
 /// A grant naming a label the card does not hold hands nothing for it. Fields and slots are written in address order, so the order tells a holder nothing.
-pub fn build(signer: &(impl crate::pq::FleetSigner + ?Sized), hp: &Key, stamp: i64, fleet: Option<&Sealed>, fields: &[Field], grants: &[Grant]) -> Result<Vec<u8>, String> {
+/// `first` marks a document built by a device that had built none and heard of none (the module's "A first document").
+pub fn build(signer: &(impl crate::pq::FleetSigner + ?Sized), hp: &Key, stamp: i64, first: bool, fleet: Option<&Sealed>, fields: &[Field], grants: &[Grant]) -> Result<Vec<u8>, String> {
     let mut sealed_fields = Vec::with_capacity(fields.len());
     for f in fields {
         let at = field_at(&f.key, hp);
@@ -279,10 +335,13 @@ pub fn build(signer: &(impl crate::pq::FleetSigner + ?Sized), hp: &Key, stamp: i
         sealed_grants.push((at, seal(&g.key, hp, &at, &grant_plain(&keys, 0)?)?));
     }
     sealed_grants.sort();
-    let digest = content_digest(hp, fleet, &sealed_fields, &sealed_grants);
+    let digest = content_digest(hp, first, fleet, &sealed_fields, &sealed_grants);
     let mut head = VsfSection::new("carried");
     head.add_field("hp", VsfType::hP(hp.to_vec()));
     head.add_field("content", VsfType::hb(digest.to_vec()));
+    if first {
+        head.add_flag("first");
+    }
     let mut b = VsfBuilder::new()
         .creation_time_oscillations(stamp)
         .signed_only_eggs(VsfType::ke(signer.keypair().public.to_bytes().to_vec()), &crate::pq::reserve_eggs(crate::pq::envelope_mask(signer)))
@@ -313,12 +372,14 @@ pub fn build(signer: &(impl crate::pq::FleetSigner + ?Sized), hp: &Key, stamp: i
 pub struct Carried {
     /// The person's handle proof.
     pub hp: Key,
-    /// The Ed25519 key that signed it, verified: the caller holds it to the party id it pinned for the person.
+    /// The Ed25519 key that signed it, verified: the caller holds it to the devices it knows the person's fleet by.
     pub signer: Key,
     /// Its signed creation stamp: the newer document wins.
     pub stamp: i64,
     /// The digest over what it holds ([`content_digest`]), checked against its sections.
     pub content: Key,
+    /// A first document: it never replaces one already held (the module's "A first document").
+    pub first: bool,
     /// The identity space sealed under the fleet key, for the person's own devices.
     pub fleet: Option<Sealed>,
     fields: Vec<(Key, Vec<u8>)>,
@@ -364,10 +425,11 @@ pub fn read(doc: &[u8]) -> Result<Carried, String> {
     let fleet = sections.iter().find(|s| s.name == "fleet").and_then(crate::space::sealed_from);
     let fields = rows_of(&sections, "field").ok_or("carried: a field that does not read")?;
     let grants = rows_of(&sections, "grant").ok_or("carried: a slot that does not read")?;
-    if content_digest(&hp, fleet.as_ref(), &fields, &grants) != content {
+    let first = head.flag("first");
+    if content_digest(&hp, first, fleet.as_ref(), &fields, &grants) != content {
         return Err("carried: the content digest is not its sections'".to_string());
     }
-    Ok(Carried { hp, signer, stamp, content, fleet, fields, grants })
+    Ok(Carried { hp, signer, stamp, content, first, fleet, fields, grants })
 }
 
 impl Carried {
@@ -451,7 +513,7 @@ mod tests {
     fn a_contact_reads_what_it_was_handed_and_nothing_else() {
         let (near, far, stranger) = (grant_key(&[0xB1; 32]), grant_key(&[0xB2; 32]), grant_key(&[0xB3; 32]));
         let grants = vec![Grant { key: near, labels: vec![NAME.to_string(), "email".to_string(), "never set".to_string()] }, Grant { key: far, labels: vec![NAME.to_string()] }];
-        let doc = build(&signer(), &HP, 500, None, &card(), &grants).unwrap();
+        let doc = build(&signer(), &HP, 500, false, None, &card(), &grants).unwrap();
         let got = read(&doc).unwrap();
         assert_eq!((got.hp, got.stamp, got.counts()), (HP, 500, (3, 2)));
         assert_eq!(got.signer, crate::pq::FleetSigner::keypair(&signer()).public.to_bytes());
@@ -467,13 +529,13 @@ mod tests {
     fn the_same_content_gives_the_same_digest_and_an_unshare_moves_it() {
         let near = grant_key(&[0xB1; 32]);
         let grants = vec![Grant { key: near, labels: vec![NAME.to_string(), "email".to_string()] }];
-        let (a, b) = (read(&build(&signer(), &HP, 500, None, &card(), &grants).unwrap()).unwrap(), read(&build(&signer(), &HP, 900, None, &card(), &grants).unwrap()).unwrap());
+        let (a, b) = (read(&build(&signer(), &HP, 500, false, None, &card(), &grants).unwrap()).unwrap(), read(&build(&signer(), &HP, 900, false, None, &card(), &grants).unwrap()).unwrap());
         assert_eq!(a.content, b.content, "built twice, at two stamps, by signatures that differ: one content");
         assert!(!b.newer_than(&a), "the same content replaces nothing");
         // The email un-shared: its key rotated, the slot no longer names it.
         let mut rotated = card();
         rotated[1].key = [0xC2; 32];
-        let after = read(&build(&signer(), &HP, 900, None, &rotated, &[Grant { key: near, labels: vec![NAME.to_string()] }]).unwrap()).unwrap();
+        let after = read(&build(&signer(), &HP, 900, false, None, &rotated, &[Grant { key: near, labels: vec![NAME.to_string()] }]).unwrap()).unwrap();
         assert!(after.newer_than(&a) && !a.newer_than(&after));
         assert_eq!(after.fields_for(&near).len(), 1);
         assert!(after.field(&[0xA2; 32]).is_none(), "the key the contact once held opens nothing in the new document");
@@ -481,7 +543,9 @@ mod tests {
 
     #[test]
     fn a_changed_or_restitched_document_is_refused() {
-        let doc = build(&signer(), &HP, 500, None, &card(), &[]).unwrap();
+        let doc = build(&signer(), &HP, 500, false, None, &card(), &[]).unwrap();
+        let first = read(&build(&signer(), &HP, 500, true, None, &card(), &[]).unwrap()).unwrap();
+        assert!(first.first && !read(&doc).unwrap().first && first.content != read(&doc).unwrap().content, "a first document says so, and is other content than the same card built after");
         let mut flipped = doc.clone();
         let last = flipped.len() - 1;
         flipped[last] ^= 1;
@@ -502,9 +566,12 @@ mod tests {
         assert_eq!(ensure_field_key(&mut s, &k, &DESK, "email", 200), Some(key), "a held key is kept");
         assert!(hands(&s, &k, &contact, NAME) && hands(&s, &k, &contact, AVATAR) && !hands(&s, &k, &contact, "email"));
         assert!(set_share_default(&mut s, &k, &DESK, "email", true, 110));
-        assert!(hands(&s, &k, &contact, "email"), "the default for new contacts stands until the person chooses for this one");
+        assert!(!hands(&s, &k, &contact, "email"), "a contact met before the default was set is handed nothing by it");
+        assert!(meet(&mut s, &k, &DESK, &contact, 115) && !meet(&mut s, &k, &DESK, &contact, 116));
+        assert!(hands(&s, &k, &contact, "email"), "a contact newly met is handed what the person marked for new contacts");
+        assert_eq!((share_defaults(&s, &k), shares(&s, &k)), (vec![("email".to_string(), true)], vec![(contact, "email".to_string(), true)]));
         assert!(set_shared(&mut s, &k, &DESK, &contact, "email", false, 120));
-        assert!(!hands(&s, &k, &contact, "email"));
+        assert!(!hands(&s, &k, &contact, "email") && !meet(&mut s, &k, &DESK, &contact, 121), "a choice made for the pair is never overwritten by the default");
         assert_ne!(rotate_field_key(&mut s, &k, &DESK, "email", 120), Some(key));
         let other = Space::from_doc(&s.to_doc(0).unwrap()).unwrap();
         assert_eq!(field_key(&other, &k, "email"), field_key(&s, &k, "email"));

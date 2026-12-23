@@ -409,6 +409,45 @@ pub fn parse_avatar_give(bytes: &[u8]) -> Result<([u8; 32], [u8; 32], Vec<u8>, [
     ))
 }
 
+// ── The carried document (crate::card) ──
+
+/// The `card_want` frame: "send me the carried document of the person `who`", from a device of the person `handle_proof`.
+/// Answered by a device of `who` to any contact of theirs, and by a contact that carries `who`'s document to a device of `who`'s own; never by one contact to another.
+#[cfg(feature = "profile")]
+pub fn card_want(handle_proof: &[u8; 32], who: &[u8; 32], signer: &(impl FleetSigner + ?Sized), time: i64) -> Result<Vec<u8>, String> {
+    let mut section = VsfSection::new("card_want");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    section.add_field("who", VsfType::hP(who.to_vec()));
+    signed_frame(section, signer, time)
+}
+
+/// Read a `card_want`: (the asker's handle proof, the person whose document is asked for, the asking device).
+#[cfg(feature = "profile")]
+pub fn parse_card_want(bytes: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 32]), String> {
+    let (section, sender) = open_named(bytes, "card_want")?;
+    Ok((field_handle_proof(&section, "hp").ok_or("card_want missing hp")?, field_handle_proof(&section, "who").ok_or("card_want missing who")?, sender))
+}
+
+/// The `card_give` frame: a carried document, whole, from a device of the person `handle_proof`. The document says whose it is and is signed by a device of that person's, so the frame adds only who handed it over.
+#[cfg(feature = "profile")]
+pub fn card_give(handle_proof: &[u8; 32], doc: &[u8], signer: &(impl FleetSigner + ?Sized), time: i64) -> Result<Vec<u8>, String> {
+    let mut section = VsfSection::new("card_give");
+    section.add_field("hp", VsfType::hP(handle_proof.to_vec()));
+    section.add_field("doc", VsfType::v(b'r', doc.to_vec()));
+    signed_frame(section, signer, time)
+}
+
+/// Read a `card_give`: (the sender's handle proof, the carried document as sent, the sending device). The document is read and checked by the receiver ([`crate::card::read`]).
+#[cfg(feature = "profile")]
+pub fn parse_card_give(bytes: &[u8]) -> Result<([u8; 32], Vec<u8>, [u8; 32]), String> {
+    let (section, sender) = open_named(bytes, "card_give")?;
+    let doc = match section.get_field("doc").and_then(|f| f.values.first()) {
+        Some(VsfType::v(b'r', b)) => b.clone(),
+        _ => return Err("card_give missing doc".to_string()),
+    };
+    Ok((field_handle_proof(&section, "hp").ok_or("card_give missing hp")?, doc, sender))
+}
+
 // ── The person's identity space over the mesh (crate::space) ──
 
 /// The `space_push` frame: the person's identity space, sealed under the fleet key, handed among one fleet's own devices: a change goes to each sibling, and a `space_want` is answered with one. The receiver checks the sender is a member, opens it, and merges; the merge is a total order, so the order pushes arrive in does not matter.
