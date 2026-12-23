@@ -73,7 +73,7 @@ num-bigint = { version = "0.4", default-features = false, optional = true }
 # client-only: the PQ signing halves. Deterministic keygen seeds a `rand_chacha::ChaCha12Rng` from the machine fingerprint, exactly as the Ed25519 device key derives — so PQ keys re-derive on the same hardware too, and the stateless-host story holds for every scheme, not just one.
 fn-dsa = { version = "0.4", default-features = false, optional = true }
 # FN-DSA-512 signed in Spirix arithmetic (vsf's scheme 3): Pornin's fn-dsa with its floating point on Spirix's constant-time type, no IEEE-754 (the fork's `flr_spirix`). The lattice signer every key moves to at the one identity flag day; a sibling checkout like vsf, since the fork is not on the registry.
-fn-dsa-spirix = { package = "fn-dsa", path = "../fn-dsa-spirix/fn-dsa", default-features = false, features = ["flr_spirix"], optional = true }
+fn-dsa-spirix = { package = "fn-dsa", path = "../fn-dsa-spirix/fn-dsa", default-features = false, features = ["flr_spirix", "alloc"], optional = true }
 
 # The PQ crates are slow unoptimised — SLH-DSA-128s signing takes tens of seconds in a debug build and under a second in release — so tests and dev builds optimise just these. Per-package, so the rest of the tree stays debuggable. Applies only when this crate is the build root; photon and rustdesk carry the same override for their own builds.
 [profile.dev.package.fips205]

@@ -575,9 +575,8 @@ mod signing {
         h.update(spirix_sk);
         h.update(msg);
         let mut rng = ChaCha12Rng::from_seed(*h.finalize().as_bytes());
-        // On the heap for the reason the Falcon key is: the decoded key and its scratch are tens of KiB.
-        let mut slot = Box::new(SigningKey512::decode(spirix_sk));
-        let sk = Option::as_mut(&mut *slot).expect("stored spirix lattice key decodes");
+        // Decoded in place on the heap (the fork's `decode_boxed`): a Spirix value is 16 bytes where binary64 has 8, so the key and its scratch are about 112 KiB, and `decode` by value took more than 320 KiB of stack with its copies (measured 2026-12-22, when the 256 KiB budget below first ran with the move's switch on).
+        let mut sk = SigningKey512::decode_boxed(spirix_sk).expect("stored spirix lattice key decodes");
         let mut sig = vec![0u8; signature_size(sk.get_logn())];
         sk.sign(&mut rng, &DOMAIN_NONE, &HASH_ID_RAW, msg, &mut sig);
         Egg { scheme: scheme::FN_DSA_512_SPIRIX, sig }
@@ -883,10 +882,16 @@ mod keygen_kat {
         let dev = SigningBundle::derive(&[0x5a; 32]);
         let public = hex(blake3::hash(&dev.public().to_bytes()).as_bytes());
         let eggs = hex(blake3::hash(&eggs_to_bytes(&dev.eggs(b"FGTW-09 known answer", scheme::MASK_ALL))).as_bytes());
-        let epoch = hex(blake3::hash(&epoch_bundle(&[0xa5; 32]).public().to_bytes()).as_bytes());
+        // The epoch bundle of each side of the move's switch, named outright: the first is every fan-out header written before the flag day, the second (recorded 2026-12-22) every one after.
+        let epoch = hex(blake3::hash(&epoch_bundle_on(&[0xa5; 32], false).public().to_bytes()).as_bytes());
+        let moved = epoch_bundle_on(&[0xa5; 32], true);
+        let epoch_moved = hex(blake3::hash(&moved.public().to_bytes()).as_bytes());
+        let eggs_moved = hex(blake3::hash(&eggs_to_bytes(&moved.eggs(b"FGTW-09 known answer", scheme::MASK_SPIRIX))).as_bytes());
         assert_eq!(public, "aac436f660830fad323dce0c4c1d91c14ecd34ca8ff7209f640b8e5508503b9f");
         assert_eq!(eggs, "ce0f4d84604358c3da0172351b44c50ae1a1ea770c9e0eff39a258912c678247");
         assert_eq!(epoch, "c37ad6f7d3860a4afa334fd8f163f0e8751e16171636f2fdf6b24cf37d04e130");
+        assert_eq!(epoch_moved, "0b4cecf9f630376d29965b5f6b8bd305957558e94e60d20cc81cf3ffe983fd89");
+        assert_eq!(eggs_moved, "997d3b1f6b2a2110cddddff8463144ee29c057142f33d703919c2946e4ca0564");
     }
 
     /// Each scheme's egg on its own, and the release and developer bundles, recorded from the build before the stack budget change (2026-11-14: `SigningKeyStandard` held by value in one frame).
@@ -928,12 +933,22 @@ mod keygen_kat {
             ]
         );
         assert_eq!(
-            answers(&epoch_bundle(&[0xa5; 32])),
+            answers(&epoch_bundle_on(&[0xa5; 32], false)),
             [
                 "c37ad6f7d3860a4afa334fd8f163f0e8751e16171636f2fdf6b24cf37d04e130",
                 "8912c15ef75b1402cd4cb185d5d75c9ac65a20d1d5a388e392ca76c47a95b108",
                 "a75e4bbbfadaae379c509f8f004cb6b7884602d98e72e9038833ff8568eeba10",
                 "d1b77cfbeb8ec23b95ec9ba3804d561dbaa03caa4ded492d14c272256e494632",
+            ]
+        );
+        // The same bundle moved to the Spirix lattice scheme, recorded 2026-12-22 from a debug and a release build that agreed: a lattice request under either name gives its one Spirix egg, and the SLH-DSA egg is the one of before.
+        assert_eq!(
+            answers(&epoch_bundle_on(&[0xa5; 32], true)),
+            [
+                "0b4cecf9f630376d29965b5f6b8bd305957558e94e60d20cc81cf3ffe983fd89",
+                "80f953d08771b204bb670f0041cdbf473507485f9dc916a8f5938811bbcce6ee",
+                "a75e4bbbfadaae379c509f8f004cb6b7884602d98e72e9038833ff8568eeba10",
+                "997d3b1f6b2a2110cddddff8463144ee29c057142f33d703919c2946e4ca0564",
             ]
         );
     }
@@ -984,13 +999,17 @@ mod stack_budget {
 
     #[test]
     fn every_constructor_keygens_and_signs_on_a_256_kib_thread() {
-        let makes: [fn() -> SigningBundle; 3] = [
-            || SigningBundle::release(&[0x11; 32]),
-            || SigningBundle::developer(&[0x22; 32], "FERROS_DEVELOPER_KAT"),
-            || epoch_bundle(&[0xa5; 32]),
+        // Each side of the move's switch is named outright, so the budget holds for both whichever way the switch stands.
+        let makes: [(fn() -> SigningBundle, scheme::Mask); 6] = [
+            (|| SigningBundle::release(&[0x11; 32]), scheme::MASK_ALL),
+            (|| SigningBundle::developer(&[0x22; 32], "FERROS_DEVELOPER_KAT"), scheme::MASK_ALL),
+            (|| epoch_bundle_on(&[0xa5; 32], false), scheme::MASK_ALL),
+            (|| epoch_bundle_on(&[0xa5; 32], true), scheme::MASK_SPIRIX),
+            (|| SigningBundle::derive(b"small stack").on_spirix().unwrap(), scheme::MASK_SPIRIX),
+            (|| SigningBundle::developer_moved(&[0x22; 32], "FERROS_DEVELOPER_KAT"), scheme::MASK_SPIRIX),
         ];
-        for make in makes {
-            on_small_stack("constructor", move || sign_and_verify(make, scheme::MASK_ALL));
+        for (make, mask) in makes {
+            on_small_stack("constructor", move || sign_and_verify(make, mask));
         }
     }
 
