@@ -1459,20 +1459,23 @@ impl MembershipBlob {
 // docs/identity-succession.md. A re-founded identity proves continuity with its predecessor so a contact who pinned the OLD genesis auto-migrates the pin — no delete-and-re-add. The trust anchor is a DEVICE KEY of the old chain (a fingerprint-oracle secret, never handle-derived), so it is unforgeable by anyone who merely knows the (public) handle.
 
 /// Domain tag so a continuity signature can never be confused with a fleet-op or bindreq signature.
-pub const SUCCESSION_DOMAIN: &[u8] = b"PHOTON_SUCCESSION_v1";
+/// The version is a binary numeral after the text, 2 since the record names the successor's handle proof (2026-12-23, before any record existed in the wild).
+pub const SUCCESSION_DOMAIN: &[u8] = b"PHOTON_SUCCESSION_v\x02";
 
-/// The exact bytes a continuity egg signs: "the chain at `handle_proof` moves from `old_genesis_hash`
-/// to `new_genesis_hash`". `handle_proof` is stable across a re-found (same handle → same proof).
+/// The exact bytes a continuity egg signs: "the chain at `handle_proof` moves from `old_genesis_hash` to `new_genesis_hash`, which lives at `new_handle_proof`".
+/// `new_handle_proof` equals `handle_proof` for a re-found (same handle, same proof) and differs for a rename, where the successor is another handle's chain.
 pub fn succession_signing_bytes(
     handle_proof: &[u8; 32],
     old_genesis_hash: &[u8; 32],
     new_genesis_hash: &[u8; 32],
+    new_handle_proof: &[u8; 32],
 ) -> Vec<u8> {
-    let mut v = Vec::with_capacity(SUCCESSION_DOMAIN.len() + 96);
+    let mut v = Vec::with_capacity(SUCCESSION_DOMAIN.len() + 128);
     v.extend_from_slice(SUCCESSION_DOMAIN);
     v.extend_from_slice(handle_proof);
     v.extend_from_slice(old_genesis_hash);
     v.extend_from_slice(new_genesis_hash);
+    v.extend_from_slice(new_handle_proof);
     v
 }
 
@@ -1490,6 +1493,9 @@ pub struct ContinuityEgg {
 pub struct SuccessorRecord {
     pub handle_proof: [u8; 32],
     pub new_genesis_hash: [u8; 32],
+    /// The handle proof the successor chain lives at: `handle_proof` again for a re-found, another for a rename (owner 2026-11-03, "we can also rotate it"; in the record from 2026-12-23 so a rename is never a format change).
+    /// Signed by every continuity egg, so nobody can point a true succession at another slot.
+    pub new_handle_proof: [u8; 32],
     pub predecessor: MembershipBlob,
     pub continuity_eggs: Vec<ContinuityEgg>,
 }
@@ -1500,10 +1506,11 @@ impl SuccessorRecord {
         predecessor: MembershipBlob,
         new_genesis_hash: [u8; 32],
         handle_proof: [u8; 32],
+        new_handle_proof: [u8; 32],
         signers: &[&S],
     ) -> Result<Self, String> {
         let old_gh = predecessor.genesis_hash().ok_or("predecessor has no genesis")?;
-        let msg = succession_signing_bytes(&handle_proof, &old_gh, &new_genesis_hash);
+        let msg = succession_signing_bytes(&handle_proof, &old_gh, &new_genesis_hash, &new_handle_proof);
         // Each voucher signs with what the PREDECESSOR chain knows it holds — that is what a contact verifies against, and it is what makes a vouch as strong as the old fleet's floor rather than as weak as Ed25519 alone.
         let mut continuity_eggs = Vec::new();
         for s in signers {
@@ -1513,7 +1520,12 @@ impl SuccessorRecord {
                 continuity_eggs.push(ContinuityEgg { device_pubkey: pk, scheme: egg.scheme, sig: egg.sig });
             }
         }
-        Ok(Self { handle_proof, new_genesis_hash, predecessor, continuity_eggs })
+        Ok(Self { handle_proof, new_genesis_hash, new_handle_proof, predecessor, continuity_eggs })
+    }
+
+    /// Whether the successor is another handle's chain: a rename, which moves a contact's row to a new slot, where a re-found only re-pins the genesis.
+    pub fn is_rename(&self) -> bool {
+        self.new_handle_proof != self.handle_proof
     }
 
     /// Contact-side verification. `pinned_genesis` is the genesis hash the contact currently trusts for this identity. On `Ok`, the caller migrates its pin to `new_genesis_hash` (adopting the new chain's fold, fetched separately, after confirming its genesis hash equals `new_genesis_hash`).
@@ -1534,7 +1546,7 @@ impl SuccessorRecord {
         if self.predecessor.genesis_handle_proof() != Some(self.handle_proof) {
             return Err("successor handle_proof does not match its predecessor".into());
         }
-        let msg = succession_signing_bytes(&self.handle_proof, &old_gh, &self.new_genesis_hash);
+        let msg = succession_signing_bytes(&self.handle_proof, &old_gh, &self.new_genesis_hash, &self.new_handle_proof);
         // An egg naming a scheme this build cannot verify is a hard reject, never a skip. Succession re-founds the identity; silently ignoring what cannot be checked is exactly the gap a forged vouch would walk through.
         // WHY/PROOF: the scheme byte is peer-supplied and Mask is u16 — a shift of 16+ panics in debug and wraps in release, aliasing an unknown scheme onto a known bit; 15 is outside MASK_KNOWN, so it still rejects.
         if self.continuity_eggs.iter().any(|e| !scheme::covers(scheme::MASK_KNOWN, 1 << e.scheme.min(15))) {
@@ -1572,6 +1584,7 @@ impl SuccessorRecord {
         let mut section = vsf::VsfSection::new("succession");
         section.add_field("hp", VsfType::hP(self.handle_proof.to_vec()));
         section.add_field("new", VsfType::hb(self.new_genesis_hash.to_vec()));
+        section.add_field("nhp", VsfType::hP(self.new_handle_proof.to_vec()));
         for op in &self.predecessor.ops {
             section.add_field_multi("op", op_field_values(op));
         }
@@ -1616,6 +1629,10 @@ impl SuccessorRecord {
             section.get_field("new").and_then(|f| f.values.first()).ok_or("succession: missing new")?,
             "new",
         )?;
+        let new_handle_proof = take_hp32(
+            section.get_field("nhp").and_then(|f| f.values.first()).ok_or("succession: missing nhp")?,
+            "nhp",
+        )?;
         let mut predecessor = MembershipBlob::default();
         for field in section.get_fields("op") {
             // WHY/PROOF: wire input, the same op cap as a chain (security audit FGTW-04).
@@ -1645,7 +1662,7 @@ impl SuccessorRecord {
             };
             continuity_eggs.push(ContinuityEgg { device_pubkey, scheme, sig });
         }
-        Ok(Self { handle_proof, new_genesis_hash, predecessor, continuity_eggs })
+        Ok(Self { handle_proof, new_genesis_hash, new_handle_proof, predecessor, continuity_eggs })
     }
 }
 
@@ -2795,10 +2812,10 @@ mod tests {
         let new_gh = new.genesis_hash().unwrap();
 
         // Vouched with everything a declared: accepted.
-        let good = SuccessorRecord::new(pred.clone(), new_gh, HP, &[&a]).unwrap();
+        let good = SuccessorRecord::new(pred.clone(), new_gh, HP, HP, &[&a]).unwrap();
         assert!(good.verify_for_pin(&pinned).is_ok());
         // Same device, Ed25519 alone: below the predecessor's floor, refused.
-        let weak = SuccessorRecord::new(pred.clone(), new_gh, HP, &[a.keypair()]).unwrap();
+        let weak = SuccessorRecord::new(pred.clone(), new_gh, HP, HP, &[a.keypair()]).unwrap();
         assert!(weak.verify_for_pin(&pinned).is_err());
         // An egg naming a scheme this build cannot verify is a hard reject, not a skip.
         let mut unknown = good.clone();
@@ -2996,7 +3013,7 @@ mod tests {
         let new_device = key(9);
         let new_chain = MembershipBlob::genesis_v2(&new_device, HP, &SEED, 500);
         let new_gh = new_chain.genesis_hash().unwrap();
-        let record = SuccessorRecord::new(predecessor.clone(), new_gh, HP, &[&a]).unwrap();
+        let record = SuccessorRecord::new(predecessor.clone(), new_gh, HP, HP, &[&a]).unwrap();
         (predecessor, old_gh, record, a)
     }
 
@@ -3025,7 +3042,7 @@ mod tests {
         let old_gh = predecessor.genesis_hash().unwrap();
         let new_gh = MembershipBlob::genesis_v2(&key(9), HP, &SEED, 500).genesis_hash().unwrap();
         let stranger = key(42); // not a member of `predecessor`
-        let forged = SuccessorRecord::new(predecessor, new_gh, HP, &[&stranger]).unwrap();
+        let forged = SuccessorRecord::new(predecessor, new_gh, HP, HP, &[&stranger]).unwrap();
         assert!(forged.verify_for_pin(&old_gh).is_err());
     }
 
@@ -3041,6 +3058,27 @@ mod tests {
         let (_pred, old_gh, mut record, _a) = succession_fixture();
         record.handle_proof = [0x55; 32]; // predecessor is for HP, not this
         assert!(record.verify_for_pin(&old_gh).is_err());
+    }
+
+    #[test]
+    fn a_rename_names_its_new_slot_and_the_slot_is_signed() {
+        let a = key(1);
+        let predecessor = MembershipBlob::genesis(&a, HP, &SEED, 100);
+        let old_gh = predecessor.genesis_hash().unwrap();
+        let renamed: [u8; 32] = [0x3c; 32];
+        let new_gh = MembershipBlob::genesis_v2(&key(9), renamed, &SEED, 500).genesis_hash().unwrap();
+        let record = SuccessorRecord::new(predecessor, new_gh, HP, renamed, &[&a]).unwrap();
+        assert!(record.is_rename());
+        let parsed = SuccessorRecord::from_vsf_bytes(&record.to_vsf_bytes().unwrap()).unwrap();
+        assert_eq!(parsed.new_handle_proof, renamed);
+        assert!(parsed.verify_for_pin(&old_gh).is_ok());
+        // The slot is under the eggs: pointing a true succession at another handle breaks every vouch.
+        let mut moved = parsed.clone();
+        moved.new_handle_proof = [0x3d; 32];
+        assert!(moved.verify_for_pin(&old_gh).is_err());
+        // A re-found names its own slot and is no rename.
+        let (_pred, _old, refound, _a) = succession_fixture();
+        assert!(!refound.is_rename());
     }
 
     #[test]
