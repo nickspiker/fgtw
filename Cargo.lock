@@ -396,8 +396,9 @@ dependencies = [
  "chacha20poly1305 0.11.0",
  "ed25519-dalek",
  "fips205",
- "fn-dsa",
- "fn-dsa-vrfy",
+ "fn-dsa 0.4.0",
+ "fn-dsa 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fn-dsa-vrfy 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "ihi",
  "num-bigint",
  "rand",
@@ -434,13 +435,31 @@ dependencies = [
 [[package]]
 name = "fn-dsa"
 version = "0.4.0"
+dependencies = [
+ "fn-dsa-comm 0.4.0",
+ "fn-dsa-kgen 0.4.0",
+ "fn-dsa-sign 0.4.0",
+ "fn-dsa-vrfy 0.4.0",
+]
+
+[[package]]
+name = "fn-dsa"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13662b90285f1d8d0cf7bc600808b036a52802eeadbd9912992bc9a357fbdfd0"
 dependencies = [
- "fn-dsa-comm",
- "fn-dsa-kgen",
- "fn-dsa-sign",
- "fn-dsa-vrfy",
+ "fn-dsa-comm 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fn-dsa-kgen 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fn-dsa-sign 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fn-dsa-vrfy 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "fn-dsa-comm"
+version = "0.4.0"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "rand_core",
 ]
 
 [[package]]
@@ -456,10 +475,27 @@ dependencies = [
 [[package]]
 name = "fn-dsa-kgen"
 version = "0.4.0"
+dependencies = [
+ "fn-dsa-comm 0.4.0",
+ "zeroize",
+]
+
+[[package]]
+name = "fn-dsa-kgen"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1dcea5794c0cd70a7b084851a6ab8b070c956b332d8b91760d569e5a6778218"
 dependencies = [
- "fn-dsa-comm",
+ "fn-dsa-comm 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zeroize",
+]
+
+[[package]]
+name = "fn-dsa-sign"
+version = "0.4.0"
+dependencies = [
+ "fn-dsa-comm 0.4.0",
+ "spirix",
  "zeroize",
 ]
 
@@ -469,8 +505,15 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "01a64adea5213c0f5d5f77d862b5d06b56a47dc317f19d7e3b164830c92f4693"
 dependencies = [
- "fn-dsa-comm",
+ "fn-dsa-comm 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "zeroize",
+]
+
+[[package]]
+name = "fn-dsa-vrfy"
+version = "0.4.0"
+dependencies = [
+ "fn-dsa-comm 0.4.0",
 ]
 
 [[package]]
@@ -479,7 +522,7 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1028459ccd32c695ce0ca44ae5d59ea7046a04bc145004cc1b8aabd91d3457a7"
 dependencies = [
- "fn-dsa-comm",
+ "fn-dsa-comm 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -920,6 +963,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
+name = "spirix"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72dae1e26870c453cec6493788056e447e15eb36fd481cd42cec9d044df0b280"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "spki"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1025,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "vsf"
-version = "0.11.0"
+version = "0.11.4"
 dependencies = [
  "aes-gcm",
  "bitvec",
