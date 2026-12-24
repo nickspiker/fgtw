@@ -21,8 +21,9 @@ pub const RELEASE_MASK: scheme::Mask = scheme::MASK_ALL;
 /// Which lattice scheme the release key SIGNS with (owner, 2026-12-22: the release key moves to the Spirix lattice scheme with every other key).
 /// False thru the flag-day release: its binaries, its manifest and its notice are checked by Photons built before it, which hold the Falcon bundle alone and refuse a document carrying any other egg.
 /// Thrown in the first commit after that release; from then every release document carries the Spirix egg, and `manifest-release.vsf` and `manifest-dev.vsf` stay as the flag-day release left them, the step a Photon from before it updates thru.
+/// THROWN 2026-12-23, the first commit after v164 (0.164.0), the flag-day release.
 /// MIGRATION-EXPIRES: 2027-02-01 for the Falcon signer and for taking a Falcon-signed document ([`verify_release`]).
-pub const RELEASE_SIGNS_SPIRIX: bool = false;
+pub const RELEASE_SIGNS_SPIRIX: bool = true;
 
 /// The mask the release key signs with now ([`RELEASE_SIGNS_SPIRIX`]).
 pub const fn release_mask() -> scheme::Mask {
@@ -376,11 +377,11 @@ mod tests {
     use crate::pq::{FleetSigner, SigningBundle};
     use vsf::VsfType;
 
-    /// A document signed by `key` with the release slots.
+    /// A document signed by `key`, one slot reserved per scheme that key holds.
     fn signed_doc(key: &SigningBundle) -> Vec<u8> {
         let unsigned = vsf::VsfBuilder::new()
             .creation_time_oscillations(1)
-            .signed_only_eggs(VsfType::ke(key.keypair().public.to_bytes().to_vec()), &release_slots())
+            .signed_only_eggs(VsfType::ke(key.keypair().public.to_bytes().to_vec()), &crate::pq::reserve_eggs(key.public().mask()))
             .add_section("release_notice", vec![("channel".to_string(), VsfType::a(vsf::types::Ascii::lit("release")))])
             .build()
             .unwrap();
