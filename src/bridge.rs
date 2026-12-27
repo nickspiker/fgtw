@@ -92,7 +92,7 @@ pub const VERBS: [Verb; 14] = [
     Verb::fleet("screen", Takes::Nothing, Answers::Blob, true),
     // The device's facts: what it runs, how long it has been up, its battery, its links.
     Verb::fleet("facts", Takes::Nothing, Answers::Blob, true),
-    // The sources the device's system was built from.
+    // The device's entropy sources, and the measured worth of each (ferros docs/KOHI.md).
     Verb::fleet("sources", Takes::Nothing, Answers::Blob, true),
 ];
 

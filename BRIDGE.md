@@ -84,7 +84,7 @@ The fleet's list (`bridge::VERBS`) today:
 | `console` | nothing | blob: what the device has printed since it started | on |
 | `screen` | nothing | blob: what its screen shows now, one VSF picture | on |
 | `facts` | nothing | blob: what it runs, its uptime, battery and links | on |
-| `sources` | nothing | blob: the sources its system was built from | on |
+| `sources` | nothing | blob: its entropy sources and the measured worth of each | on |
 
 `update` and `stow` are placeholders: ferros does each in pieces (the release offered, what the device lacks answered, the pieces, one commit) and will restate them as lines of this same list.
 
