@@ -1,6 +1,6 @@
 # The bridge
 
-Status (2026-12-07): the session, the verb list and the request codec are built in `src/bridge.rs` and tested in memory; no carrier and no host is wired to them yet.
+Status (2026-12-27): the session, the verb list, the request codec, the carrier's documents and the local door are built in `src/bridge.rs` and tested in memory. Photon carries them between two devices of a fleet and hosts five verbs (photon `src/ui/photon_app/fleet_bridge.rs`); ferros hosts its own slice. Neither has yet been run between two devices in the field.
 The owner, 2026-12-07: "the bridge is a FGTW thing, currently it's a Photon thing. ferros needs to be able to control another ferros device without Photon installed"; "each request will be a 256 bit command that either exists or does not"; "No ad-hoc, I like nice organized lists that have a single source."
 Its neighbours: ferros docs/FLEET-SESSION.md (the same session with a locked far device, proposed), photon docs/bridge.md (the bridge as Photon ships it today, riding a sibling's conversation), and rustdesk src/fgtw_auth.rs (the handshake this one is taken from, in the field since 2026-08).
 
@@ -120,10 +120,35 @@ The module is pure logic: it makes and checks documents and holds a session's ke
 
 **The embedding's duty at a lock.** Requests are not signed one by one; the session's keys are the authority once it is open. So the edge that ends an operator's attest (the same edge that wipes its fleet key) must drop every bridge session it holds, as operator and as host: the keys are overwritten when the session is dropped (`Drop`), and a session kept across a lock would let a locked device keep asking. ferros's identity service owes this at its lock; Photon at its sign-out, its self-lock and its shred.
 
+## 5a. The carrier's documents (built 2026-12-27)
+
+Besides the session's four, a carrier moves two more, each a complete VSF document; `bridge::carries(bytes)` tells the six apart.
+
+**`session_blob`: one piece of a sealed blob.** An argument or an answer travels sealed (section 4), cut into pieces of at most 2^16 sealed bytes (`blob_pieces`). A piece carries the request's count `n`, the way `w` (0 an argument, 1 an answer), its offset `o`, the blob's total sealed length `t`, and its bytes `b`. A piece names its blob by count and way; there is no other id. The receiver (`Incoming`) takes pieces in any order, holds nothing the first piece's total does not cover, never more than its embedding allows, and has the blob once the pieces run back to back from zero to the total. Pieces and the document that names their blob (the request, or the answer) arrive in either order.
+
+**`session_refused`: the host says why** it opened no session or took no request (`Why`: nobody attested there, remote control off there, not a member, locked out, no session, and the session's own refusals). Unsigned advice for the person at the operator; nothing is decided on it.
+
+These are the names and fields ferros's fleet session put on the wire first (section 7, item 0), adopted here so one reader serves both. ferros's `session_who` and `session_here` (which device is on this cable) are not adopted: a carrier that knows which device it reached needs neither.
+
+**How the documents travel is the embedding's.** ferros sends each as it is over Photon Transport to the device's port, keyed by the sender's address. Photon wraps each in one device-signed frame (`fleet_bridge`), because its paths include the relay, where a document arrives with no address to key on; the envelope says which sibling sent it and proves nothing the session does not prove again. The two do not interoperate yet: Photon reaching a ferros host needs the unwrapped binding as a second carrier.
+
+## 5b. The local door (built 2026-12-27)
+
+A program on the same computer asks the attest's holder to be the operator for it, on the socket `socket_at` names, which answers its own user only.
+
+- `bridge_devices` → `bridge_devices_are` and one `bridge_device` a device: its key, the name its person gave it, whether it is this computer, whether the holder has heard from it.
+- `bridge_do` (the host's key, the verb's identity, the argument if the verb takes one, and `fresh`) → `bridge_did` (how it went, the verb's 256 bits, the answer blob).
+
+The holder answers only while someone is attested and device remote control is on. It keeps one session a host, asks one request at a time and queues the rest. `fresh` drops the session and whatever waited on it and opens another: the way out of a request whose answer never came, since a session is never repaired. `Did` is the host's verdict, or the host's refusal, or why this computer could not ask.
+
+The program holds nothing: no handle, no key, no session. (The other way to ride an attest, `bridge_sign`, hands a signed hello to a program that then holds the session and carries it itself; ferros's bridge tool uses it.)
+
+**The shell verb's blobs.** `shell.run` takes the command line as UTF-8 and answers a `shell_ran` document: the shell's status for the command, the directory the shell stands in after it, everything the command wrote, and whether the host cut the output.
+
 ## 6. Not built yet
 
-0. A carrier binding: requests, answers and blobs over Photon Transport, the paths tried in order.
-1. A host: the table's switches kept device-local, each verb's doing (the shell, the log, a landing).
+0. Photon reaching a ferros host: the unwrapped carrier binding of section 5a as a second carrier in Photon.
+1. The rest of the host: `land`, `shell.signal`, `update`, `stow`, `where` over a session; per-verb switches (Photon has the one switch for everything).
 2. Streams: a verb whose answer keeps coming (a shell's output while it runs, a screen). The request opens it and names the stream; the stream is the carrier's.
 3. Photon's bridge moved onto this from its conversation rows (a dated pin for the old rows, or a flag day).
 4. The locked far device (ferros FLEET-SESSION.md's anchor and locked mode).
@@ -132,7 +157,7 @@ The module is pure logic: it makes and checks documents and holds a session's ke
 
 The first slice of ferros's fleet session is built on this module (ferros docs/FLEET-SESSION.md, "The first slice" and "The WAN"). It produced these requests. Each one changes the verb list or what goes on the wire, so none is taken here without the owner's word; ferros works around each for now.
 
-0. **The carrier binding.** ferros wraps the session in four sections of its own: `session_blob` (a sealed blob in pieces), `session_refused`, `session_who`, `session_here`. Asked: adopt them here as the carrier binding of §6.0, or bless them as ferros's. Adopting means Photon's carrier uses the same four names.
+0. **The carrier binding.** ferros wraps the session in four sections of its own: `session_blob` (a sealed blob in pieces), `session_refused`, `session_who`, `session_here`. Asked: adopt them here as the carrier binding of §6.0, or bless them as ferros's. Adopting means Photon's carrier uses the same four names. **Taken 2026-12-27 for the first two** (section 5a), on the owner's word to build the bridge as its user would have it; `session_who` and `session_here` stay ferros's.
 1. **Verbs outside the list.** ferros wants `console`, `screen` and `facts`. Asked: add them to `VERBS`, or allow a per-OS verb domain ("ferros") beside the fleet's. §0's rule is one list; a per-OS domain is an exception to it and should be stated as one.
 2. **A key as an argument.** A verb row that takes a key as a sealed blob, for the person's sealed things. The owner's direction (2026-12-08): that key travels "thru our regular Photon protocol", the device-to-device bridge Photon already has, and no new transport.
 3. **What a punch probe's signature covers.** Today each app decides. Asked: fgtw owns the digest, as it owns `hello_digest`.

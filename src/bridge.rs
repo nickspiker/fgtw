@@ -1029,6 +1029,439 @@ pub fn root_answered(bytes: &[u8]) -> Result<(MembershipBlob, Vec<Vec<u8>>), Ref
     Ok((chain, grants))
 }
 
+// ── The carrier's documents (BRIDGE.md section 6, the binding) ──
+//
+// A session's four documents travel as they are. A blob (an argument or an answer) travels beside them, sealed, cut into pieces; and a host that opens no session says why.
+// The names and the fields are the ones ferros's fleet session put on the wire first (ferros crates/session wire.rs), so one reader serves both.
+
+/// One piece of a sealed blob.
+pub const BLOB: &str = "session_blob";
+/// The host's word when it opens no session or takes no request.
+pub const REFUSED: &str = "session_refused";
+
+/// The most sealed bytes one piece carries.
+pub const PIECE_MOST: usize = 1 << 16;
+
+/// Every document a carrier moves for the bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carries {
+    Hello,
+    Welcome,
+    Ask,
+    Answer,
+    Blob,
+    Refused,
+}
+
+/// Which of the carrier's documents `bytes` is, by its section's name; `None` for anything else.
+pub fn carries(bytes: &[u8]) -> Option<Carries> {
+    let (header, end) = VsfHeader::decode(bytes).ok()?;
+    let s = header.primary_section(bytes, end).ok()?;
+    [(HELLO, Carries::Hello), (WELCOME, Carries::Welcome), (ASK, Carries::Ask), (ANSWER, Carries::Answer), (BLOB, Carries::Blob), (REFUSED, Carries::Refused)].into_iter().find(|(n, _)| s.name == *n).map(|(_, k)| k)
+}
+
+/// Which way a carried blob goes: an argument from the operator, an answer from the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BlobWay {
+    Argument = 0,
+    Answer = 1,
+}
+
+/// Cut a sealed blob into its pieces, each a whole document. A piece names its blob by the request's count and the way; an empty blob is still one piece.
+pub fn blob_pieces(count: u64, way: BlobWay, sealed: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
+    let piece = |at: usize, bytes: &[u8]| {
+        doc(
+            BLOB,
+            vec![
+                ("n".to_string(), VsfType::u(count as usize, false)),
+                ("w".to_string(), VsfType::u(way as usize, false)),
+                ("o".to_string(), VsfType::u(at, false)),
+                ("t".to_string(), VsfType::u(sealed.len(), false)),
+                ("b".to_string(), VsfType::v(b'e', bytes.to_vec())),
+            ],
+        )
+    };
+    if sealed.is_empty() {
+        return Ok(vec![piece(0, &[])?]);
+    }
+    sealed.chunks(PIECE_MOST).enumerate().map(|(i, bytes)| piece(i * PIECE_MOST, bytes)).collect()
+}
+
+/// One piece, read off the wire and not yet believed.
+pub struct Piece {
+    pub count: u64,
+    pub way: BlobWay,
+    at: usize,
+    total: usize,
+    bytes: Vec<u8>,
+}
+
+/// Read one piece; `None` for anything that is not one.
+pub fn blob_piece(bytes: &[u8]) -> Option<Piece> {
+    let s = section(bytes, BLOB).ok()?;
+    let num = |name: &str| s.get_field(name).and_then(|f| f.values.first()).and_then(|v| v.as_u64());
+    let way = match num("w")? {
+        0 => BlobWay::Argument,
+        1 => BlobWay::Answer,
+        _ => return None,
+    };
+    let body = match s.get_field("b").and_then(|f| f.values.first()) {
+        Some(VsfType::v(b'e', b)) => b.clone(),
+        _ => return None,
+    };
+    Some(Piece { count: num("n")?, way, at: num("o")? as usize, total: num("t")? as usize, bytes: body })
+}
+
+/// One blob being put back together from its pieces, in whatever order they arrive.
+pub struct Incoming {
+    count: u64,
+    way: BlobWay,
+    most: usize,
+    total: Option<usize>,
+    have: usize,
+    held: Vec<(usize, Vec<u8>)>,
+}
+
+impl Incoming {
+    /// The blob of the request at `count`, going `way`, of at most `most` sealed bytes.
+    pub fn new(count: u64, way: BlobWay, most: usize) -> Self {
+        Self { count, way, most, total: None, have: 0, held: Vec::new() }
+    }
+
+    /// Take one piece. False for a piece of another blob, or one that does not fit the blob the first piece described.
+    /// WHY every check: a piece is the other end's claim. Its total sizes nothing until bytes arrive, the bytes held never pass the total the first piece gave, and the total never passes `most`, so a peer cannot make this end hold more than the embedding allowed.
+    pub fn take(&mut self, piece: Piece) -> bool {
+        if piece.count != self.count || piece.way != self.way {
+            return false;
+        }
+        let total = *self.total.get_or_insert(piece.total);
+        if piece.total != total || total > self.most {
+            return false;
+        }
+        // An offset near the top of the range would wrap the sum and pass the test below.
+        let Some(end) = piece.at.checked_add(piece.bytes.len()) else {
+            return false;
+        };
+        if end > total || self.have + piece.bytes.len() > total || self.held.iter().any(|(at, _)| *at == piece.at) {
+            return false;
+        }
+        self.have += piece.bytes.len();
+        self.held.push((piece.at, piece.bytes));
+        true
+    }
+
+    /// The whole sealed blob, once the pieces held run back to back from zero and add up to the total.
+    pub fn whole(&self) -> Option<Vec<u8>> {
+        let total = self.total?;
+        if self.have != total {
+            return None;
+        }
+        let mut order: Vec<&(usize, Vec<u8>)> = self.held.iter().collect();
+        order.sort_by_key(|p| p.0);
+        let mut out = Vec::new();
+        for (at, bytes) in order {
+            if *at != out.len() {
+                return None;
+            }
+            out.extend_from_slice(bytes);
+        }
+        Some(out)
+    }
+}
+
+/// Why a host opened no session or took no request. Advice for the person at the operator: nothing is decided on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Why {
+    /// Nobody is attested on the host.
+    NobodyHere = 0,
+    BadDocument = 1,
+    Chain = 2,
+    ForeignFleet = 3,
+    NotMember = 4,
+    LockedOut = 5,
+    BadSignature = 6,
+    /// A request arrived and no session is open with its sender.
+    NoSession = 7,
+    /// Device remote control is off on the host.
+    RemoteOff = 8,
+}
+
+const WHYS: [Why; 9] = [Why::NobodyHere, Why::BadDocument, Why::Chain, Why::ForeignFleet, Why::NotMember, Why::LockedOut, Why::BadSignature, Why::NoSession, Why::RemoteOff];
+
+impl Why {
+    /// The carrier's word for a session's refusal.
+    pub fn of(r: Refusal) -> Self {
+        match r {
+            Refusal::BadDocument => Why::BadDocument,
+            Refusal::Chain => Why::Chain,
+            Refusal::ForeignFleet => Why::ForeignFleet,
+            Refusal::NotMember => Why::NotMember,
+            Refusal::LockedOut => Why::LockedOut,
+            Refusal::BadSignature => Why::BadSignature,
+        }
+    }
+
+    /// The words a person reads.
+    pub fn words(self) -> &'static str {
+        match self {
+            Why::NobodyHere => "nobody is attested on that device",
+            Why::BadDocument => "that device did not read the hello",
+            Why::Chain => "that device's copy of the fleet's chain does not fold",
+            Why::ForeignFleet => "that device is not in this fleet",
+            Why::NotMember => "that device does not know this one as a member of the fleet",
+            Why::LockedOut => "that device holds this one locked out, or behind the fleet's current key",
+            Why::BadSignature => "that device did not accept this one's signature",
+            Why::NoSession => "that device holds no session with this one",
+            Why::RemoteOff => "device remote control is off on that device",
+        }
+    }
+}
+
+/// THE HOST REFUSES, and says why.
+pub fn refused(why: Why) -> Result<Vec<u8>, Refusal> {
+    doc(REFUSED, vec![("why".to_string(), VsfType::u(why as usize, false))])
+}
+
+/// Why a host refused, when `bytes` is its refusal.
+pub fn refused_why(bytes: &[u8]) -> Option<Why> {
+    let s = section(bytes, REFUSED).ok()?;
+    let code = s.get_field("why").and_then(|f| f.values.first()).and_then(|v| v.as_u64())?;
+    WHYS.into_iter().find(|w| *w as u64 == code)
+}
+
+// ── The local door: a program on this computer asks the attest's holder to work a sibling ──
+//
+// The holder (Photon on a desktop) is the operator: it holds the attest, the session and the carriers. The program holds nothing: it names a device and a verb, hands over the argument, and gets the verdict and the answer.
+// The socket is the one [`socket_at`] names, which answers its own user only, and the holder answers these only while someone is attested and device remote control is on.
+
+/// Work a sibling: the host's device key, the verb's identity, and the argument when the verb takes one.
+pub const DO: &str = "bridge_do";
+/// How it went.
+pub const DID: &str = "bridge_did";
+/// Which devices the fleet has.
+pub const DEVICES: &str = "bridge_devices";
+/// The head of the answer to [`DEVICES`], followed by one [`DEVICE`] section a device.
+pub const DEVICES_ARE: &str = "bridge_devices_are";
+pub const DEVICE: &str = "bridge_device";
+
+/// How a local request ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Did {
+    /// The host's own verdict.
+    Host(Verdict),
+    /// The host opened no session, and said why.
+    Refused(Why),
+    /// Nobody is attested on this computer.
+    NobodyAttested,
+    /// Device remote control is off on this computer.
+    RemoteOff,
+    /// The device named is not a device of this fleet that this computer knows.
+    NotADevice,
+    /// The verb named is not in the list, or was asked for in the wrong shape.
+    NoSuchVerb,
+    /// The session broke: an answer did not open, or another request for the same device replaced this one.
+    Broken,
+    /// This computer does not hold what a hello is made from: the fleet's key, its chain, or a place for this device in it.
+    Unheld,
+}
+
+impl Did {
+    fn code(self) -> (u64, u64) {
+        match self {
+            Did::Host(Verdict::Done) => (0, 0),
+            Did::Host(Verdict::Failed) => (1, 0),
+            Did::Host(Verdict::Nothing) => (2, 0),
+            Did::Refused(why) => (3, why as u64),
+            Did::NobodyAttested => (4, 0),
+            Did::RemoteOff => (5, 0),
+            Did::NotADevice => (6, 0),
+            Did::NoSuchVerb => (7, 0),
+            Did::Broken => (8, 0),
+            Did::Unheld => (9, 0),
+        }
+    }
+
+    fn from_code(how: u64, why: u64) -> Option<Self> {
+        Some(match how {
+            0 => Did::Host(Verdict::Done),
+            1 => Did::Host(Verdict::Failed),
+            2 => Did::Host(Verdict::Nothing),
+            3 => Did::Refused(WHYS.into_iter().find(|w| *w as u64 == why)?),
+            4 => Did::NobodyAttested,
+            5 => Did::RemoteOff,
+            6 => Did::NotADevice,
+            7 => Did::NoSuchVerb,
+            8 => Did::Broken,
+            9 => Did::Unheld,
+            _ => return None,
+        })
+    }
+
+    /// The words a person reads.
+    pub fn words(self) -> &'static str {
+        match self {
+            Did::Host(Verdict::Done) => "done",
+            Did::Host(Verdict::Failed) => "that device ran it and it failed",
+            Did::Host(Verdict::Nothing) => "that device offers no such verb",
+            Did::Refused(why) => why.words(),
+            Did::NobodyAttested => "nobody is attested in Photon on this computer",
+            Did::RemoteOff => "device remote control is off on this computer: turn it on in Photon, on the Security page",
+            Did::NotADevice => "no device of this fleet goes by that name or key here",
+            Did::NoSuchVerb => "no such verb, or not in that shape",
+            Did::Broken => "the session broke before the answer arrived",
+            Did::Unheld => "Photon on this computer does not hold the fleet's key and chain right now",
+        }
+    }
+}
+
+/// THE PROGRAM ASKS: this verb, of this host, with this argument.
+/// `fresh` drops the session the holder has with that host, and whatever it was waiting on there, and opens another: the one way out of a request whose answer never came, since a session is never repaired.
+pub fn do_ask(host: &[u8; 32], verb: &[u8; 32], argument: Option<&[u8]>, fresh: bool) -> Result<Vec<u8>, Refusal> {
+    let mut fields = vec![("host".to_string(), VsfType::ke(host.to_vec())), ("verb".to_string(), VsfType::hb(verb.to_vec())), ("fresh".to_string(), VsfType::u(fresh as usize, false))];
+    if let Some(a) = argument {
+        fields.push(("arg".to_string(), VsfType::v(b'r', a.to_vec())));
+    }
+    doc(DO, fields)
+}
+
+/// What a program asked of the holder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoAsked {
+    pub host: [u8; 32],
+    pub verb: [u8; 32],
+    pub argument: Option<Vec<u8>>,
+    pub fresh: bool,
+}
+
+/// THE HOLDER READS the ask.
+pub fn do_asked(bytes: &[u8]) -> Result<DoAsked, Refusal> {
+    let s = section(bytes, DO)?;
+    let argument = match s.get_field("arg").and_then(|f| f.values.first()) {
+        Some(VsfType::v(b'r', b)) => Some(b.clone()),
+        Some(_) => return Err(Refusal::BadDocument),
+        None => None,
+    };
+    let fresh = s.get_field("fresh").and_then(|f| f.values.first()).and_then(|v| v.as_u64()).ok_or(Refusal::BadDocument)? != 0;
+    Ok(DoAsked { host: field32(&s, "host")?, verb: field32(&s, "verb")?, argument, fresh })
+}
+
+/// THE HOLDER ANSWERS: how it went, the verb's own 256 bits, and the answer blob when the verb answers one.
+pub fn did(how: Did, value: &[u8; 32], blob: Option<&[u8]>) -> Result<Vec<u8>, Refusal> {
+    let (code, why) = how.code();
+    let mut fields = vec![("how".to_string(), VsfType::u(code as usize, false)), ("why".to_string(), VsfType::u(why as usize, false)), ("value".to_string(), VsfType::hb(value.to_vec()))];
+    if let Some(b) = blob {
+        fields.push(("blob".to_string(), VsfType::v(b'r', b.to_vec())));
+    }
+    doc(DID, fields)
+}
+
+/// THE PROGRAM READS the answer.
+pub fn did_read(bytes: &[u8]) -> Result<(Did, [u8; 32], Option<Vec<u8>>), Refusal> {
+    let s = section(bytes, DID)?;
+    let num = |name: &str| s.get_field(name).and_then(|f| f.values.first()).and_then(|v| v.as_u64()).ok_or(Refusal::BadDocument);
+    let how = Did::from_code(num("how")?, num("why")?).ok_or(Refusal::BadDocument)?;
+    let blob = match s.get_field("blob").and_then(|f| f.values.first()) {
+        Some(VsfType::v(b'r', b)) => Some(b.clone()),
+        Some(_) => return Err(Refusal::BadDocument),
+        None => None,
+    };
+    Ok((how, field32(&s, "value")?, blob))
+}
+
+/// One device of the fleet, as the holder knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub key: [u8; 32],
+    /// The name its person gave it; empty when it has none here.
+    pub name: String,
+    /// This is the computer the holder runs on.
+    pub here: bool,
+    /// The holder has heard from it and holds it reachable now.
+    pub up: bool,
+}
+
+/// THE PROGRAM ASKS which devices the fleet has.
+pub fn devices_ask() -> Result<Vec<u8>, Refusal> {
+    doc(DEVICES, vec![("v".to_string(), VsfType::u(0, false))])
+}
+
+/// True when `bytes` is that ask.
+pub fn devices_asked(bytes: &[u8]) -> bool {
+    section(bytes, DEVICES).is_ok()
+}
+
+/// THE HOLDER ANSWERS: `how` is [`Did::Host`]`(Done)` with the devices, or why there are none to give.
+pub fn devices_answer(how: Did, devices: &[Device]) -> Result<Vec<u8>, Refusal> {
+    let (code, _) = how.code();
+    let mut b = vsf::VsfBuilder::new().creation_time_oscillations(crate::now_oscillations()).provenance_only().add_section(DEVICES_ARE, vec![("how".to_string(), VsfType::u(code as usize, false))]);
+    for d in devices {
+        b = b.add_section(DEVICE, vec![("dk".to_string(), VsfType::ke(d.key.to_vec())), ("name".to_string(), VsfType::x(d.name.clone())), ("here".to_string(), VsfType::u(d.here as usize, false)), ("up".to_string(), VsfType::u(d.up as usize, false))]);
+    }
+    b.build().map_err(|_| Refusal::BadDocument)
+}
+
+/// THE PROGRAM READS the devices, or why there are none.
+pub fn devices_read(bytes: &[u8]) -> Result<Result<Vec<Device>, Did>, Refusal> {
+    let (header, end) = VsfHeader::decode(bytes).map_err(|_| Refusal::BadDocument)?;
+    let sections = header.sections(bytes, end).map_err(|_| Refusal::BadDocument)?;
+    let head = sections.iter().find(|s| s.name == DEVICES_ARE).ok_or(Refusal::BadDocument)?;
+    let how = head.get_field("how").and_then(|f| f.values.first()).and_then(|v| v.as_u64()).and_then(|c| Did::from_code(c, 0)).ok_or(Refusal::BadDocument)?;
+    if how != Did::Host(Verdict::Done) {
+        return Ok(Err(how));
+    }
+    let mut out = Vec::new();
+    for s in sections.iter().filter(|s| s.name == DEVICE) {
+        let num = |name: &str| s.get_field(name).and_then(|f| f.values.first()).and_then(|v| v.as_u64()).ok_or(Refusal::BadDocument);
+        let name = match s.get_field("name").and_then(|f| f.values.first()) {
+            Some(VsfType::x(n)) => n.clone(),
+            _ => return Err(Refusal::BadDocument),
+        };
+        out.push(Device { key: field32(s, "dk")?, name, here: num("here")? != 0, up: num("up")? != 0 });
+    }
+    Ok(Ok(out))
+}
+
+// ── What the shell verb carries ──
+
+/// The answer blob of `shell.run`: how the command ended, where the shell stands after it, and everything it wrote.
+pub const SHELL_RAN: &str = "shell_ran";
+
+/// What a command did on the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellRan {
+    /// The shell's own status for the command.
+    pub exit: u8,
+    /// Where the shell stands after it.
+    pub cwd: String,
+    /// What it wrote, standard output and standard error as one stream.
+    pub out: Vec<u8>,
+    /// The host kept only the first part of the output: the command wrote more than the host carries.
+    pub cut: bool,
+}
+
+/// THE HOST WRITES what a command did.
+pub fn shell_ran(ran: &ShellRan) -> Result<Vec<u8>, Refusal> {
+    doc(SHELL_RAN, vec![("exit".to_string(), VsfType::u(ran.exit as usize, false)), ("cwd".to_string(), VsfType::x(ran.cwd.clone())), ("cut".to_string(), VsfType::u(ran.cut as usize, false)), ("out".to_string(), VsfType::v(b'r', ran.out.clone()))])
+}
+
+/// THE OPERATOR READS it.
+pub fn shell_ran_read(bytes: &[u8]) -> Result<ShellRan, Refusal> {
+    let s = section(bytes, SHELL_RAN)?;
+    let num = |name: &str| s.get_field(name).and_then(|f| f.values.first()).and_then(|v| v.as_u64()).ok_or(Refusal::BadDocument);
+    let (exit, cut) = (num("exit")?, num("cut")? != 0);
+    let cwd = match s.get_field("cwd").and_then(|f| f.values.first()) {
+        Some(VsfType::x(c)) => c.clone(),
+        _ => return Err(Refusal::BadDocument),
+    };
+    let out = match s.get_field("out").and_then(|f| f.values.first()) {
+        Some(VsfType::v(b'r', b)) => b.clone(),
+        _ => return Err(Refusal::BadDocument),
+    };
+    Ok(ShellRan { exit: exit as u8, cwd, out, cut })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1094,6 +1527,71 @@ mod tests {
         assert_ne!(log.id(), Verb { answers: Answers::Value, ..log }.id(), "a verb given another answer is another verb");
         assert_ne!(log.id(), Verb { domain: "photon", ..log }.id(), "the same name in an app's list is the app's verb");
         assert_eq!(log.id(), Verb { default_on: false, ..log }.id(), "a host's switch is not part of what the verb is");
+    }
+
+    #[test]
+    fn a_blob_crosses_in_pieces_in_any_order_and_opens_to_its_name() {
+        let (mut op, mut host) = open_session();
+        let table = on();
+        let asked = op.ask(verb("log").unwrap(), None).unwrap();
+        let hit = host.take(&table, &asked.request).unwrap();
+        let log: Vec<u8> = (0..(PIECE_MOST * 2 + 77)).map(|i| (i % 251) as u8).collect();
+        let (sealed, answer) = host.answer_blob(&hit, &log).unwrap();
+        let pieces = blob_pieces(hit.count, BlobWay::Answer, &sealed).unwrap();
+        assert_eq!(pieces.len(), 3);
+        assert!(pieces.iter().all(|p| carries(p) == Some(Carries::Blob)));
+        let mut incoming = Incoming::new(asked.count, BlobWay::Answer, 1 << 22);
+        for i in [2usize, 0] {
+            assert!(incoming.take(blob_piece(&pieces[i]).unwrap()));
+        }
+        assert!(incoming.whole().is_none(), "the middle piece is missing");
+        assert!(!incoming.take(blob_piece(&pieces[0]).unwrap()), "a piece already held is not taken twice");
+        assert!(incoming.take(blob_piece(&pieces[1]).unwrap()));
+        let whole = incoming.whole().unwrap();
+        let (verdict, value) = op.answered(&answer).unwrap();
+        assert_eq!(verdict, Verdict::Done);
+        assert_eq!(op.open_answer(asked.count, &value, &whole).unwrap(), log);
+    }
+
+    #[test]
+    fn a_piece_that_does_not_fit_its_blob_is_refused() {
+        let sealed = vec![7u8; PIECE_MOST + 5];
+        let pieces = blob_pieces(4, BlobWay::Argument, &sealed).unwrap();
+        // Another request's piece, the other way's piece, and a blob past what the embedding allows.
+        assert!(!Incoming::new(5, BlobWay::Argument, 1 << 22).take(blob_piece(&pieces[0]).unwrap()));
+        assert!(!Incoming::new(4, BlobWay::Answer, 1 << 22).take(blob_piece(&pieces[0]).unwrap()));
+        assert!(!Incoming::new(4, BlobWay::Argument, PIECE_MOST).take(blob_piece(&pieces[0]).unwrap()));
+        // A piece whose total differs from the first piece's.
+        let mut incoming = Incoming::new(4, BlobWay::Argument, 1 << 22);
+        assert!(incoming.take(blob_piece(&pieces[0]).unwrap()));
+        let other = blob_pieces(4, BlobWay::Argument, &vec![7u8; PIECE_MOST * 2]).unwrap();
+        assert!(!incoming.take(blob_piece(&other[1]).unwrap()));
+        // An empty blob is one piece and is whole at once.
+        let empty = blob_pieces(0, BlobWay::Answer, &[]).unwrap();
+        assert_eq!(empty.len(), 1);
+        let mut incoming = Incoming::new(0, BlobWay::Answer, 1 << 22);
+        assert!(incoming.take(blob_piece(&empty[0]).unwrap()));
+        assert_eq!(incoming.whole(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_refusal_says_why_and_the_local_door_reads_back_what_it_wrote() {
+        for why in WHYS {
+            assert_eq!(refused_why(&refused(why).unwrap()), Some(why));
+        }
+        assert_eq!(carries(&refused(Why::RemoteOff).unwrap()), Some(Carries::Refused));
+        let (host, id) = ([3u8; 32], verb("shell.run").unwrap().id());
+        assert_eq!(do_asked(&do_ask(&host, &id, Some(b"ls"), true).unwrap()).unwrap(), DoAsked { host, verb: id, argument: Some(b"ls".to_vec()), fresh: true });
+        assert_eq!(do_asked(&do_ask(&host, &id, None, false).unwrap()).unwrap(), DoAsked { host, verb: id, argument: None, fresh: false });
+        for how in [Did::Host(Verdict::Done), Did::Host(Verdict::Failed), Did::Host(Verdict::Nothing), Did::Refused(Why::RemoteOff), Did::NobodyAttested, Did::RemoteOff, Did::NotADevice, Did::NoSuchVerb, Did::Broken, Did::Unheld] {
+            assert_eq!(did_read(&did(how, &[9; 32], Some(b"x")).unwrap()).unwrap(), (how, [9; 32], Some(b"x".to_vec())));
+        }
+        let devices = vec![Device { key: [1; 32], name: "desk".into(), here: true, up: true }, Device { key: [2; 32], name: String::new(), here: false, up: false }];
+        assert_eq!(devices_read(&devices_answer(Did::Host(Verdict::Done), &devices).unwrap()).unwrap(), Ok(devices));
+        assert_eq!(devices_read(&devices_answer(Did::RemoteOff, &[]).unwrap()).unwrap(), Err(Did::RemoteOff));
+        assert!(devices_asked(&devices_ask().unwrap()));
+        let ran = ShellRan { exit: 3, cwd: "/tmp".into(), out: b"out".to_vec(), cut: true };
+        assert_eq!(shell_ran_read(&shell_ran(&ran).unwrap()).unwrap(), ran);
     }
 
     #[test]
