@@ -80,6 +80,11 @@ The fleet's list (`bridge::VERBS`) today:
 | `shell.signal` | blob: a signal | nothing | off |
 | `shell.reset` | nothing | nothing | off |
 | `land` | blob: a file with its name | value: the hash of what landed | off |
+| `where` | blob: a device's key | blob: where it can be reached | on |
+| `console` | nothing | blob: what the device has printed since it started | on |
+| `screen` | nothing | blob: what its screen shows now, one VSF picture | on |
+| `facts` | nothing | blob: what it runs, its uptime, battery and links | on |
+| `sources` | nothing | blob: the sources its system was built from | on |
 
 `update` and `stow` are placeholders: ferros does each in pieces (the release offered, what the device lacks answered, the pieces, one commit) and will restate them as lines of this same list.
 
@@ -130,7 +135,7 @@ Besides the session's four, a carrier moves two more, each a complete VSF docume
 
 These are the names and fields ferros's fleet session put on the wire first (section 7, item 0), adopted here so one reader serves both. ferros's `session_who` and `session_here` (which device is on this cable) are not adopted: a carrier that knows which device it reached needs neither.
 
-**How the documents travel is the embedding's.** ferros sends each as it is over Photon Transport to the device's port, keyed by the sender's address. Photon wraps each in one device-signed frame (`fleet_bridge`), because its paths include the relay, where a document arrives with no address to key on; the envelope says which sibling sent it and proves nothing the session does not prove again. The two do not interoperate yet: Photon reaching a ferros host needs the unwrapped binding as a second carrier.
+**How the documents travel is the embedding's.** ferros sends each as it is over Photon Transport to the device's port, keyed by the sender's address. Photon wraps each in one device-signed frame (`fleet_bridge`), because its paths include the relay, where a document arrives with no address to key on; the envelope says which sibling sent it and proves nothing the session does not prove again. Photon's operator speaks both: it sends its hello enveloped and bare at once, and uses for the session whichever way the welcome came back (photon docs/headless-cli.md, "A ferros device"). Photon's host reads the envelope only.
 
 ## 5b. The local door (built 2026-12-27)
 
@@ -147,7 +152,7 @@ The program holds nothing: no handle, no key, no session. (The other way to ride
 
 ## 6. Not built yet
 
-0. Photon reaching a ferros host: the unwrapped carrier binding of section 5a as a second carrier in Photon.
+0. A field run of Photon's operator against a ferros host: built 2026-12-27, never run; whether Photon Transport and ferros's copy of it carry these documents between them is not known.
 1. The rest of the host: `land`, `shell.signal`, `update`, `stow`, `where` over a session; per-verb switches (Photon has the one switch for everything).
 2. Streams: a verb whose answer keeps coming (a shell's output while it runs, a screen). The request opens it and names the stream; the stream is the carrier's.
 3. Photon's bridge moved onto this from its conversation rows (a dated pin for the old rows, or a flag day).
@@ -158,7 +163,7 @@ The program holds nothing: no handle, no key, no session. (The other way to ride
 The first slice of ferros's fleet session is built on this module (ferros docs/FLEET-SESSION.md, "The first slice" and "The WAN"). It produced these requests. Each one changes the verb list or what goes on the wire, so none is taken here without the owner's word; ferros works around each for now.
 
 0. **The carrier binding.** ferros wraps the session in four sections of its own: `session_blob` (a sealed blob in pieces), `session_refused`, `session_who`, `session_here`. Asked: adopt them here as the carrier binding of §6.0, or bless them as ferros's. Adopting means Photon's carrier uses the same four names. **Taken 2026-12-27 for the first two** (section 5a), on the owner's word to build the bridge as its user would have it; `session_who` and `session_here` stay ferros's.
-1. **Verbs outside the list.** ferros wants `console`, `screen` and `facts`. Asked: add them to `VERBS`, or allow a per-OS verb domain ("ferros") beside the fleet's. §0's rule is one list; a per-OS domain is an exception to it and should be stated as one.
+1. **Verbs outside the list.** **Decided 2026-12-27 (owner: "I'd put the verbs in fgtw"): `console`, `screen`, `facts` and `sources` are lines of `VERBS`; ferros moves its rows off its own domain, which changes their identities once.** As asked: ferros wants `console`, `screen` and `facts`. Asked: add them to `VERBS`, or allow a per-OS verb domain ("ferros") beside the fleet's. §0's rule is one list; a per-OS domain is an exception to it and should be stated as one.
 2. **A key as an argument.** A verb row that takes a key as a sealed blob, for the person's sealed things. The owner's direction (2026-12-08): that key travels "thru our regular Photon protocol", the device-to-device bridge Photon already has, and no new transport.
 3. **What a punch probe's signature covers.** Today each app decides. Asked: fgtw owns the digest, as it owns `hello_digest`.
 

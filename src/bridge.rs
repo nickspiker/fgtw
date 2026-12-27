@@ -67,7 +67,7 @@ impl Verb {
 }
 
 /// THE LIST: every verb of the fleet's bridge (BRIDGE.md section 3). A verb exists because it is a line here (or of an app's own list under its own domain); nothing is asked for by any other name.
-pub const VERBS: [Verb; 10] = [
+pub const VERBS: [Verb; 14] = [
     // The identities the host offers this operator: what a menu is drawn from.
     Verb::fleet("offers", Takes::Nothing, Answers::Blob, true),
     // The device's own log.
@@ -85,6 +85,15 @@ pub const VERBS: [Verb; 10] = [
     Verb::fleet("land", Takes::Blob, Answers::Value, false),
     // Where a sibling of this fleet can be reached: asked of the attest holder on this computer (Photon on a desktop), answered from what it holds — the sibling's signed address set and the path it has proven now ([`where_ask`], [`where_answer`]). On: it reads nothing a same-user process could not watch Photon do (Nick, 2026-12-14).
     Verb::fleet("where", Takes::Blob, Answers::Blob, true),
+    // What a device can say of itself with nobody at it (owner, 2026-12-27: "I'd put the verbs in fgtw"; ferros answered them first, under a domain of its own).
+    // The device's console: what it has printed since it started.
+    Verb::fleet("console", Takes::Nothing, Answers::Blob, true),
+    // What the device's screen shows now, as one VSF picture.
+    Verb::fleet("screen", Takes::Nothing, Answers::Blob, true),
+    // The device's facts: what it runs, how long it has been up, its battery, its links.
+    Verb::fleet("facts", Takes::Nothing, Answers::Blob, true),
+    // The sources the device's system was built from.
+    Verb::fleet("sources", Takes::Nothing, Answers::Blob, true),
 ];
 
 /// A verb of the fleet's list by its name (for the operator's side, which knows what it wants to ask).
