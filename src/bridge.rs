@@ -285,6 +285,14 @@ fn hello_with(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &Membershi
     Ok((half.opening(&bytes, host)?, bytes))
 }
 
+/// The same hello without the chain and the fan-out it carries: for a host that holds its own (every device somebody is attested on), where carrying them is a third of a megabyte sent for nothing.
+/// The signatures are over the digest, which names neither, so the one [`Opening`] finishes with a welcome to either form.
+pub fn hello_uncarried(hello: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let s = section(hello, HELLO)?;
+    let fields = s.fields.iter().filter(|f| f.name != "chain" && f.name != "fan").filter_map(|f| f.values.first().map(|v| (f.name.clone(), v.clone()))).collect();
+    doc(HELLO, fields)
+}
+
 /// The one place a hello is made: `operator_x` is the session's fresh X25519 public half, whoever holds its secret.
 fn hello_signed(signer: &impl FleetSigner, fleet_key: &[u8; 32], chain: &MembershipBlob, host: &[u8; 32], operator_x: &[u8; 32], fanout_doc: Option<&[u8]>) -> Result<Vec<u8>, Refusal> {
     let handle_proof = chain.genesis_handle_proof().ok_or(Refusal::Chain)?;
@@ -1560,6 +1568,20 @@ mod tests {
         let (verdict, value) = op.answered(&answer).unwrap();
         assert_eq!(verdict, Verdict::Done);
         assert_eq!(op.open_answer(asked.count, &value, &whole).unwrap(), log);
+    }
+
+    #[test]
+    fn a_hello_without_what_it_carries_opens_the_same_session() {
+        let (a, b) = (key(1), key(2));
+        let chain = fleet(&a, &b);
+        let (opening, hello) = hello(&a, &FLEET_KEY, &chain, &pk(&b)).unwrap();
+        let alone = hello_uncarried(&hello).unwrap();
+        assert!(carried(&alone).unwrap().is_none());
+        let (mut host, operator, welcome_doc) = welcome(&b, &chain, &epoch_pub(), &alone).unwrap();
+        assert_eq!(operator, pk(&a));
+        let op = opening.finish(&chain, &welcome_doc).unwrap();
+        let asked = op.ask(verb("restart").unwrap(), None).unwrap();
+        assert!(host.take(&on(), &asked.request).is_ok());
     }
 
     #[test]
