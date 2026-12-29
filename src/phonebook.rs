@@ -179,9 +179,11 @@ pub fn key_address_set(device_pubkey: &[u8; 32]) -> Key {
 }
 
 /// A service's label as the record holds it: the English phrase, hashed under its own domain. Every caller hashes the same bytes here, so the phrase is never written into a record or a key by hand.
+/// The phrase reaches the hash as its VSF value, the ASCII type: one encoding in every build, with std or without, and no text codec to differ by. A label is a constant of the program, never text a person typed, so one that is not ASCII is the caller's bug and panics.
 /// The phrase is forever once a record is published under it: "satellite images", "the gateway", "bootstrap", "carrier icon".
 pub fn service_label(phrase: &str) -> [u8; 32] {
-    *blake3::Hasher::new_derive_key(DOMAIN_SERVICE_LABEL).update(phrase.as_bytes()).finalize().as_bytes()
+    let typed = vsf::VsfType::a(vsf::types::Ascii::new(phrase).expect("a service label is ASCII")).flatten();
+    *blake3::Hasher::new_derive_key(DOMAIN_SERVICE_LABEL).update(&typed).finalize().as_bytes()
 }
 
 /// `key_service(service_key, label, of)`: where a service's address set lives. One key may run several services, so the label is part of the address; `of` tells apart many of one label (a carrier's network code), a number beside the label and never digits inside it.
@@ -2199,6 +2201,9 @@ mod tests {
         assert!(!stripped.verify(&hp), "records without their blobs cannot verify");
     }
 
+    /// The first eight bytes of `service_label("bootstrap")`, written down on 2026-12-29.
+    const PINNED_BOOTSTRAP_LABEL: [u8; 8] = [239, 34, 178, 122, 161, 186, 93, 56];
+
     fn sample_service() -> Vec<ServiceAddr> {
         use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
         vec![
@@ -2221,6 +2226,8 @@ mod tests {
         assert_ne!(base, key_address_set(&k));
         assert_ne!(base, key_address(&k));
         assert_ne!(service_label("bootstrap"), *blake3::hash(b"bootstrap").as_bytes(), "the label is hashed under its own domain");
+        // PINNED: a label's hash is forever once a record is published under it, so a change to the derivation must fail here first.
+        assert_eq!(service_label("bootstrap")[..8], PINNED_BOOTSTRAP_LABEL);
     }
 
     /// A service set keeps the order it was written in, numbers and names and paths and a way this build does not know, and its record verifies by the key named in it.
