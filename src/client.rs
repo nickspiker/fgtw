@@ -1663,25 +1663,30 @@ pub fn pb_get_read(bytes: &[u8], device_pubkey: &[u8; 32]) -> Result<crate::phon
     Ok(rec)
 }
 
-/// A `pb_get` answer for a service, read and verified: the set the service key signed for this label.
-/// `policy` is the caller's hold on the key: a reader that ships the key's bundle answers it with the bundle and [`crate::phonebook::SERVICE_EGGS`], so all three eggs are checked; anchor-only checks the Ed25519 egg alone.
-/// The same check serves a record a peer handed over: nothing here trusts who answered.
-pub fn pb_service_read(bytes: &[u8], service: &[u8; 32], label: &[u8; 32], of: Option<u64>, policy: &crate::phonebook::EggPolicy<'_>) -> Result<ServiceSet, PbError> {
+/// The three parts of a service's `pb_rec` answer as they came, nothing verified: the record, its egg blob and its set. `None` when the document does not read or holds no record.
+/// For a caller that keeps the parts ([`crate::service`]); everyone else reads thru [`pb_service_read`].
+pub fn pb_service_parts(bytes: &[u8]) -> Option<(crate::phonebook::Record, Vec<u8>, Vec<u8>)> {
     use crate::phonebook::{Record, STRIDE};
     let schema = vsf::schema::SectionSchema::new("pb_rec").field("rec", vsf::schema::TypeConstraint::Any).field("eggs", vsf::schema::TypeConstraint::Any).field("set", vsf::schema::TypeConstraint::Any);
-    let section = vsf::schema::SectionBuilder::parse_document(schema, bytes, None).map_err(|_| PbError::NotFound)?;
+    let section = vsf::schema::SectionBuilder::parse_document(schema, bytes, None).ok()?;
     let blob = |name: &str| match section.get_fields(name).first().and_then(|f| f.values.first()) {
         Some(VsfType::v(_, b)) => b.clone(),
         _ => Vec::new(),
     };
     let raw = blob("rec");
     if raw.len() != STRIDE {
-        return Err(PbError::NotFound);
+        return None;
     }
     let mut a = [0u8; STRIDE];
     a.copy_from_slice(&raw);
-    let rec = Record(a);
-    let (eggs, set) = (blob("eggs"), blob("set"));
+    Some((Record(a), blob("eggs"), blob("set")))
+}
+
+/// A `pb_get` answer for a service, read and verified: the set the service key signed for this label.
+/// `policy` is the caller's hold on the key: a reader that ships the key's bundle answers it with the bundle and [`crate::phonebook::SERVICE_EGGS`], so all three eggs are checked; anchor-only checks the Ed25519 egg alone.
+/// The same check serves a record a peer handed over: nothing here trusts who answered.
+pub fn pb_service_read(bytes: &[u8], service: &[u8; 32], label: &[u8; 32], of: Option<u64>, policy: &crate::phonebook::EggPolicy<'_>) -> Result<ServiceSet, PbError> {
+    let (rec, eggs, set) = pb_service_parts(bytes).ok_or(PbError::NotFound)?;
     // Verify before returning: a record that fails is absence, not data.
     if !rec.verify_service_set_with(&eggs, &set, policy) {
         return Err(PbError::Unverified(format!("service record does not verify (key {}, epoch {}): {}", pb_fp(&rec.service_key()), rec.epoch(), egg_blob_shape(&eggs, 1))));
@@ -1707,6 +1712,11 @@ pub fn pb_put<T: FgtwTransport>(t: &T, rec: &crate::phonebook::Record, eggs: &[u
 /// An identity's verified registry and addresses ([`pb_devices_read`]) over `t`.
 pub fn pb_devices<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32]) -> Result<(crate::phonebook::RegistryView, Vec<crate::phonebook::Record>, Vec<DeviceSet>), PbError> {
     pb_devices_read(&pb_call(t, pb_devices_doc(handle_proof))?, handle_proof)
+}
+
+/// A service's record, eggs and set as the seed holds them ([`pb_service_parts`]) over `t`, nothing verified.
+pub fn pb_service_fetch<T: FgtwTransport>(t: &T, service: &[u8; 32], label: &[u8; 32], of: Option<u64>) -> Result<(crate::phonebook::Record, Vec<u8>, Vec<u8>), PbError> {
+    pb_service_parts(&pb_call(t, pb_service_doc(service, label, of))?).ok_or(PbError::NotFound)
 }
 
 /// One service's verified address set ([`pb_service_read`]) over `t`.

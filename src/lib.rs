@@ -102,6 +102,10 @@ pub mod keys;
 #[cfg(feature = "protocol")]
 pub mod held;
 
+/// The services a device KEEPS: a service's verified address record is fetched once, kept in the embedding's vault, and read again only when every address failed, a later record was handed over, or the network changed (ferros docs/SERVICES.md section 2).
+#[cfg(feature = "protocol")]
+pub mod service;
+
 /// The sponsor's half of the device-ADD ceremony (photon docs/pairing-v2.md) and the approver's half of a departure: the candidate set from the registry and the LAN, the live word matcher, the tap and the beacon matches, the Add, the fan-out grow, the approval of a sibling's departure. Transport (UDP, HTTP, BLE, NFC) stays the caller's.
 #[cfg(feature = "protocol")]
 pub mod sponsor;
