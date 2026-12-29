@@ -1450,6 +1450,13 @@ pub struct DeviceSet {
     pub addrs: Vec<crate::phonebook::SetAddr>,
 }
 
+/// Where one key's service answers, in the order its set was written, as its verified record said.
+pub struct ServiceSet {
+    /// The set's own timestamp (Eagle oscillations), the slot's guard: a record no later than the one a reader keeps changes nothing.
+    pub published: i64,
+    pub addrs: Vec<crate::phonebook::ServiceAddr>,
+}
+
 /// The `pb_put` request for one signed record and its egg blob, with the address set it points at when it is a set record.
 /// The worker verifies the record's eggs and the slot's epoch again before storing; a `stale` answer means a newer one already stands.
 pub fn pb_put_doc(rec: &crate::phonebook::Record, eggs: &[u8], set: Option<&[u8]>) -> Result<Vec<u8>, String> {
@@ -1473,6 +1480,13 @@ pub fn pb_devices_doc(handle_proof: &[u8; 32]) -> Result<Vec<u8>, String> {
 pub fn pb_get_doc(device_pubkey: &[u8; 32]) -> Result<Vec<u8>, String> {
     let mut section = vsf::VsfSection::new("pb_get");
     section.add_field("key", VsfType::v(b'r', crate::phonebook::key_address(device_pubkey).to_vec()));
+    unsigned_req(section)
+}
+
+/// The `pb_get` request for a service's address set: the service key, its label ([`crate::phonebook::service_label`]) and which one of the label, where the label covers many.
+pub fn pb_service_doc(service: &[u8; 32], label: &[u8; 32], of: Option<u64>) -> Result<Vec<u8>, String> {
+    let mut section = vsf::VsfSection::new("pb_get");
+    section.add_field("key", VsfType::v(b'r', crate::phonebook::key_service(service, label, of).to_vec()));
     unsigned_req(section)
 }
 
@@ -1588,7 +1602,8 @@ pub fn pb_devices_read(bytes: &[u8], handle_proof: &[u8; 32]) -> Result<(crate::
             RecordKind::DevicePointer => view.pointers.push(rec),
             RecordKind::DeviceAddress => addresses.push(rec),
             RecordKind::DeviceAddressSet => set_records.push(rec),
-            RecordKind::Empty => {}
+            // A service's set is asked for by its own key and is no part of an identity's registry; a kind this build does not know is a newer writer's.
+            RecordKind::ServiceAddressSet | RecordKind::Unknown | RecordKind::Empty => {}
         }
     }
     // The pointer run arrives in read order but storage owes us nothing: sort by index, then let verify() judge density and signatures.
@@ -1648,6 +1663,37 @@ pub fn pb_get_read(bytes: &[u8], device_pubkey: &[u8; 32]) -> Result<crate::phon
     Ok(rec)
 }
 
+/// A `pb_get` answer for a service, read and verified: the set the service key signed for this label.
+/// `policy` is the caller's hold on the key: a reader that ships the key's bundle answers it with the bundle and [`crate::phonebook::SERVICE_EGGS`], so all three eggs are checked; anchor-only checks the Ed25519 egg alone.
+/// The same check serves a record a peer handed over: nothing here trusts who answered.
+pub fn pb_service_read(bytes: &[u8], service: &[u8; 32], label: &[u8; 32], of: Option<u64>, policy: &crate::phonebook::EggPolicy<'_>) -> Result<ServiceSet, PbError> {
+    use crate::phonebook::{Record, STRIDE};
+    let schema = vsf::schema::SectionSchema::new("pb_rec").field("rec", vsf::schema::TypeConstraint::Any).field("eggs", vsf::schema::TypeConstraint::Any).field("set", vsf::schema::TypeConstraint::Any);
+    let section = vsf::schema::SectionBuilder::parse_document(schema, bytes, None).map_err(|_| PbError::NotFound)?;
+    let blob = |name: &str| match section.get_fields(name).first().and_then(|f| f.values.first()) {
+        Some(VsfType::v(_, b)) => b.clone(),
+        _ => Vec::new(),
+    };
+    let raw = blob("rec");
+    if raw.len() != STRIDE {
+        return Err(PbError::NotFound);
+    }
+    let mut a = [0u8; STRIDE];
+    a.copy_from_slice(&raw);
+    let rec = Record(a);
+    let (eggs, set) = (blob("eggs"), blob("set"));
+    // Verify before returning: a record that fails is absence, not data.
+    if !rec.verify_service_set_with(&eggs, &set, policy) {
+        return Err(PbError::Unverified(format!("service record does not verify (key {}, epoch {}): {}", pb_fp(&rec.service_key()), rec.epoch(), egg_blob_shape(&eggs, 1))));
+    }
+    // The record must be the one asked for: a valid record of another key, label or number must not answer for this one.
+    if rec.key() != Some(crate::phonebook::key_service(service, label, of)) {
+        return Err(PbError::Unverified("the answer is a different record than the one asked for".to_string()));
+    }
+    let addrs = crate::phonebook::service_set_entries(&set).ok_or_else(|| PbError::Unverified("service set does not read".to_string()))?;
+    Ok(ServiceSet { published: rec.epoch(), addrs })
+}
+
 fn pb_call<T: FgtwTransport>(t: &T, doc: Result<Vec<u8>, String>) -> Result<Vec<u8>, PbError> {
     let resp = t.post(doc.map_err(|e| PbError::Network(format!("build: {e}")))?).map_err(|e| PbError::Network(format!("post: {e}")))?;
     pb_answer(resp.status, resp.body)
@@ -1663,6 +1709,11 @@ pub fn pb_devices<T: FgtwTransport>(t: &T, handle_proof: &[u8; 32]) -> Result<(c
     pb_devices_read(&pb_call(t, pb_devices_doc(handle_proof))?, handle_proof)
 }
 
+/// One service's verified address set ([`pb_service_read`]) over `t`.
+pub fn pb_service<T: FgtwTransport>(t: &T, service: &[u8; 32], label: &[u8; 32], of: Option<u64>, policy: &crate::phonebook::EggPolicy<'_>) -> Result<ServiceSet, PbError> {
+    pb_service_read(&pb_call(t, pb_service_doc(service, label, of))?, service, label, of, policy)
+}
+
 /// One device's verified address record ([`pb_get_read`]) over `t`.
 pub fn pb_get<T: FgtwTransport>(t: &T, device_pubkey: &[u8; 32]) -> Result<crate::phonebook::Record, PbError> {
     pb_get_read(&pb_call(t, pb_get_doc(device_pubkey))?, device_pubkey)
@@ -1671,6 +1722,41 @@ pub fn pb_get<T: FgtwTransport>(t: &T, device_pubkey: &[u8; 32]) -> Result<crate
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A service's answer reads back as the set its key signed, in the written order; an answer for another label, an edited set, or a record short of the reader's three eggs is absence.
+    #[test]
+    fn a_service_answer_is_read_only_for_what_was_asked() {
+        use crate::phonebook::{service_label, EggPolicy, Record, ServiceAddr, ServiceAt, ServiceWay, SERVICE_EGGS};
+        use crate::pq::FleetSigner;
+        let svc = crate::pq::SigningBundle::derive(b"a service key for the client");
+        let full = svc.public();
+        let key = full.ed25519();
+        let label = service_label("satellite images");
+        let entries = vec![
+            ServiceAddr { at: ServiceAt::Name { host: "images.example.org".into(), port: 443 }, way: ServiceWay::Https as u64, path: None },
+            ServiceAddr { at: ServiceAt::Number(core::net::SocketAddr::new(core::net::IpAddr::V4(core::net::Ipv4Addr::new(203, 0, 113, 5)), 80)), way: ServiceWay::Http as u64, path: None },
+        ];
+        let (rec, eggs, set) = Record::sign_service_address_set(&key, &label, None, &entries, 31, |m| svc.eggs(m, SERVICE_EGGS));
+        let answer = |rec: &Record, eggs: &[u8], set: &[u8]| {
+            vsf::VsfBuilder::new()
+                .creation_time_oscillations(40)
+                .provenance_only()
+                .add_section("pb_rec", vec![("rec".to_string(), VsfType::v(b'r', rec.0.to_vec())), ("eggs".to_string(), VsfType::v(b'r', eggs.to_vec())), ("set".to_string(), VsfType::v(b'r', set.to_vec()))])
+                .build()
+                .unwrap()
+        };
+        let for_signer = |who: &[u8; 32]| (who == &key).then(|| (full.clone(), SERVICE_EGGS));
+        let three = EggPolicy { for_signer: &for_signer };
+        let got = pb_service_read(&answer(&rec, &eggs, &set), &key, &label, None, &three).expect("the signed set reads");
+        assert_eq!((got.published, got.addrs), (31, entries.clone()));
+        assert!(matches!(pb_service_read(&answer(&rec, &eggs, &set), &key, &service_label("the gateway"), None, &three), Err(PbError::Unverified(_))), "another label was asked for");
+        assert!(matches!(pb_service_read(&answer(&rec, &eggs, &set), &key, &label, Some(0), &three), Err(PbError::Unverified(_))), "another number was asked for");
+        let other = crate::phonebook::service_set_blob(&entries[..1], 31);
+        assert!(matches!(pb_service_read(&answer(&rec, &eggs, &other), &key, &label, None, &three), Err(PbError::Unverified(_))), "a substituted set");
+        let (short, short_eggs, short_set) = Record::sign_service_address_set(&key, &label, None, &entries, 32, |m| svc.keypair().eggs(m, SERVICE_EGGS));
+        assert!(matches!(pb_service_read(&answer(&short, &short_eggs, &short_set), &key, &label, None, &three), Err(PbError::Unverified(_))), "one egg where the reader holds the key to three");
+        assert!(pb_service_read(&answer(&short, &short_eggs, &short_set), &key, &label, None, &EggPolicy::anchor_only()).is_ok(), "which an anchor-only reader would have taken");
+    }
 
     /// A handle the held-chain test uses for a claimed chain, and the chain itself: fixed, so the one generation source below can name its genesis.
     pub(crate) const CLAIMED_HELD: [u8; 32] = [0xc4; 32];

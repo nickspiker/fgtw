@@ -6,6 +6,8 @@
 //! SECONDARY (device → address)      `DeviceAddress` at `key_address(device_pubkey)`.
 //! SECONDARY (device → every address)  `DeviceAddressSet` at `key_address_set(device_pubkey)`, pointing at a VSF set of every address the device has (docs/addresses.md in photon).
 //!
+//! SERVICES (key + label → every address)  `ServiceAddressSet` at `key_service(service_key, label, of)`, pointing at a VSF set of where that key's service answers (docs/SERVICES.md in ferros). A service is a key, never an identity: the record names no handle.
+//!
 //! Split so that an address change — the overwhelmingly common write — touches ONE slot in place: same key, same length, no run shift, no lock, no epoch bump.
 //! Membership changes are rare and are the only thing that moves anything.
 //!
@@ -80,6 +82,20 @@ pub const ADDRESS_SET_MAX: usize = 1 << 5;
 /// Policy cap on a set blob a reader will fetch, hash and parse — the one bound, since the pointer carries no length. A full set of `ADDRESS_SET_MAX` entries encodes well under this.
 pub const ADDRESS_SET_BLOB_MAX: usize = 1 << 13;
 
+// The service set's own domains, every one of them: its slot key, its label, its signature and its set blob can never stand in for a device's.
+const DOMAIN_SERVICE: &[u8] = b"PHOTON_PB_SERVICE_v1";
+const DOMAIN_SERVICE_LABEL: &str = "PHOTON_PB_SERVICE_LABEL_v1";
+/// The service key's own claim: "the service of this key under this label answers at every address in this set."
+pub const SIGN_SERVICE_SET: &[u8] = b"PHOTON_PB_SERVICE_SIG_v1";
+const DOMAIN_SERVICE_SET_BLOB: &str = "PHOTON_PB_SERVICE_BLOB_v1";
+/// The most addresses one service set carries, the device set's cap: a service with a main and a spare sits at two.
+pub const SERVICE_SET_MAX: usize = ADDRESS_SET_MAX;
+/// Policy cap on a service set blob a reader will fetch, hash and parse, the device set's cap.
+pub const SERVICE_SET_BLOB_MAX: usize = ADDRESS_SET_BLOB_MAX;
+/// The schemes a service record's eggs cover, one of each family (owner, 2026-12-29: three eggs on a service record).
+/// Both lattice schemes are named because it is read by family: as a signing request a key answers with the one lattice egg it holds, and as a reader's floor either lattice egg covers it.
+pub const SERVICE_EGGS: scheme::Mask = scheme::MASK_KNOWN;
+
 /// What kind of record occupies a slot.
 /// Stored as the first byte, so a slice dump is interpretable without external context (the phonebook is enumerable by design).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,18 +117,25 @@ pub enum RecordKind {
     /// `key_address_set(device_pubkey)`.
     /// Beside `DeviceAddress`, never instead of it: a build that predates this kind reads its byte as Empty and keeps resolving thru kind 3.
     DeviceAddressSet = 4,
+    /// SERVICES: every address a key's service answers at, as a set behind a content-addressed pointer.
+    /// `key_service(service_key, label, of)`.
+    ServiceAddressSet = 5,
+    /// A kind this build does not know: a newer writer's record.
+    /// OCCUPIED, never empty: a probe steps past it and nothing is ever written over it, so a table holding a newer kind still answers for every kind this build reads.
+    Unknown = 255,
 }
 
 impl RecordKind {
-    fn from_byte(b: u8) -> Option<Self> {
-        Some(match b {
+    fn from_byte(b: u8) -> Self {
+        match b {
             0 => RecordKind::Empty,
             1 => RecordKind::IdentityCount,
             2 => RecordKind::DevicePointer,
             3 => RecordKind::DeviceAddress,
             4 => RecordKind::DeviceAddressSet,
-            _ => return None,
-        })
+            5 => RecordKind::ServiceAddressSet,
+            _ => RecordKind::Unknown,
+        }
     }
 }
 
@@ -152,6 +175,31 @@ pub fn key_address_set(device_pubkey: &[u8; 32]) -> Key {
     let mut h = Hasher::new();
     h.update(DOMAIN_ADDRESS_SET);
     h.update(device_pubkey);
+    *h.finalize().as_bytes()
+}
+
+/// A service's label as the record holds it: the English phrase, hashed under its own domain. Every caller hashes the same bytes here, so the phrase is never written into a record or a key by hand.
+/// The phrase is forever once a record is published under it: "satellite images", "the gateway", "bootstrap", "carrier icon".
+pub fn service_label(phrase: &str) -> [u8; 32] {
+    *blake3::Hasher::new_derive_key(DOMAIN_SERVICE_LABEL).update(phrase.as_bytes()).finalize().as_bytes()
+}
+
+/// `key_service(service_key, label, of)`: where a service's address set lives. One key may run several services, so the label is part of the address; `of` tells apart many of one label (a carrier's network code), a number beside the label and never digits inside it.
+/// `of` is hashed behind a presence byte, so "of nothing" and "of zero" are two addresses.
+pub fn key_service(service: &[u8; 32], label: &[u8; 32], of: Option<u64>) -> Key {
+    let mut h = Hasher::new();
+    h.update(DOMAIN_SERVICE);
+    h.update(service);
+    h.update(label);
+    match of {
+        Some(n) => {
+            h.update(&[1]);
+            h.update(&n.to_le_bytes());
+        }
+        None => {
+            h.update(&[0]);
+        }
+    }
     *h.finalize().as_bytes()
 }
 
@@ -233,6 +281,12 @@ const DA_LOCAL_PORT: usize = 139; // ..141  u16 LE: the port the device LISTENS 
 // DeviceAddressSet layout (SECONDARY). Shares DeviceAddress's offsets for the device, handle, timestamp and eggs, so the accessors that read them serve both kinds; only the set pointer is its own. 139 used, 117 reserved.
 const AS_SET: usize = 65; // ..97   content address of the set blob; covered by the signature, so the set is too
 
+// ServiceAddressSet layout (SERVICES). The service key sits where a device key does, the set pointer, timestamp and eggs where the device set's do; the label takes the handle's place, because a service belongs to a key and names no identity. 148 used, 108 reserved.
+const SV_KEY: usize = 1; // ..33   the key the service is named by, and the one that signs
+const SV_LABEL: usize = 33; // ..65   `service_label(phrase)`
+const SV_OF_SAID: usize = 97; // one byte: 1 when `of` is stated, 0 when the label stands alone
+const SV_OF: usize = 139; // ..147  u64 LE, read only when stated
+
 // The epoch offsets are the same as the single-signature layout's, so a stored v1 record still reads its epoch correctly and the slot's monotonic guard lets a v2 write replace it; its verification fails (no blob hashes to a 64-byte signature), which every reader treats as absence.
 
 fn rd32(b: &[u8; STRIDE], at: usize) -> [u8; 32] {
@@ -255,18 +309,18 @@ impl Record {
     }
 
     pub fn kind(&self) -> RecordKind {
-        RecordKind::from_byte(self.0[0]).unwrap_or(RecordKind::Empty)
+        RecordKind::from_byte(self.0[0])
     }
     pub fn is_empty(&self) -> bool {
         self.kind() == RecordKind::Empty
     }
 
     /// The address this record belongs at, recomputed from its own defining fields.
-    /// `None` for an empty slot.
+    /// `None` for an empty slot, and for a record of a kind this build does not know: its defining fields are a newer writer's.
     /// Because it is derived rather than stored, a record cannot claim a slot its contents do not entitle it to.
     pub fn key(&self) -> Option<Key> {
         match self.kind() {
-            RecordKind::Empty => None,
+            RecordKind::Empty | RecordKind::Unknown => None,
             RecordKind::IdentityCount => Some(key_identity(&rd32(&self.0, IC_HANDLE))),
             RecordKind::DevicePointer => Some(key_pointer(
                 &rd32(&self.0, DP_HANDLE),
@@ -274,6 +328,7 @@ impl Record {
             )),
             RecordKind::DeviceAddress => Some(key_address(&rd32(&self.0, DA_DEVICE))),
             RecordKind::DeviceAddressSet => Some(key_address_set(&rd32(&self.0, DA_DEVICE))),
+            RecordKind::ServiceAddressSet => Some(key_service(&rd32(&self.0, SV_KEY), &rd32(&self.0, SV_LABEL), self.service_of())),
         }
     }
 
@@ -283,10 +338,10 @@ impl Record {
     /// That single comparison gives replay protection and serialises concurrent writers without any old/new bookkeeping.
     pub fn epoch(&self) -> i64 {
         match self.kind() {
-            RecordKind::Empty => i64::MIN,
+            RecordKind::Empty | RecordKind::Unknown => i64::MIN,
             RecordKind::IdentityCount => rd_i64(&self.0, IC_EPOCH),
             RecordKind::DevicePointer => rd_i64(&self.0, DP_EPOCH),
-            RecordKind::DeviceAddress | RecordKind::DeviceAddressSet => rd_i64(&self.0, DA_TIMESTAMP),
+            RecordKind::DeviceAddress | RecordKind::DeviceAddressSet | RecordKind::ServiceAddressSet => rd_i64(&self.0, DA_TIMESTAMP),
         }
     }
 
@@ -365,8 +420,8 @@ impl Record {
         match self.kind() {
             RecordKind::IdentityCount => rd32(&self.0, IC_EGGS),
             RecordKind::DevicePointer => rd32(&self.0, DP_EGGS),
-            RecordKind::DeviceAddress | RecordKind::DeviceAddressSet => rd32(&self.0, DA_EGGS),
-            RecordKind::Empty => [0u8; 32],
+            RecordKind::DeviceAddress | RecordKind::DeviceAddressSet | RecordKind::ServiceAddressSet => rd32(&self.0, DA_EGGS),
+            RecordKind::Empty | RecordKind::Unknown => [0u8; 32],
         }
     }
 
@@ -496,6 +551,64 @@ impl Record {
         v.extend_from_slice(SIGN_ADDRESS_SET);
         v.extend_from_slice(&rd32(&self.0, DA_HANDLE));
         v.extend_from_slice(&rd32(&self.0, DA_DEVICE));
+        v.extend_from_slice(&self.set_ptr());
+        v.extend_from_slice(&self.epoch().to_le_bytes());
+        v
+    }
+
+    // ── ServiceAddressSet ──
+    pub fn new_service_address_set(service: &[u8; 32], label: &[u8; 32], of: Option<u64>, set_ptr: &[u8; 32], timestamp: i64, eggs_ptr: &[u8; 32]) -> Self {
+        let mut b = [0u8; STRIDE];
+        b[0] = RecordKind::ServiceAddressSet as u8;
+        b[SV_KEY..SV_KEY + 32].copy_from_slice(service);
+        b[SV_LABEL..SV_LABEL + 32].copy_from_slice(label);
+        b[AS_SET..AS_SET + 32].copy_from_slice(set_ptr);
+        if let Some(n) = of {
+            b[SV_OF_SAID] = 1;
+            b[SV_OF..SV_OF + 8].copy_from_slice(&n.to_le_bytes());
+        }
+        b[DA_TIMESTAMP..DA_TIMESTAMP + 8].copy_from_slice(&timestamp.to_le_bytes());
+        b[DA_EGGS..DA_EGGS + 32].copy_from_slice(eggs_ptr);
+        Record(b)
+    }
+    /// Mint a SIGNED service set record in one step: encode the set, point at it, hand the covered bytes to `sign`, point at the eggs it returns.
+    /// Returns the record, its egg blob and its set blob; all three go to storage.
+    /// `sign` is the service key's holder: bytes in, eggs out. This crate never holds a service key, and the signer need not be a device or a member of anything.
+    /// A reader asks for [`SERVICE_EGGS`]; a list short of it is refused there, and by the store.
+    pub fn sign_service_address_set(service: &[u8; 32], label: &[u8; 32], of: Option<u64>, entries: &[ServiceAddr], timestamp: i64, sign: impl FnOnce(&[u8]) -> Vec<Egg>) -> (Self, Vec<u8>, Vec<u8>) {
+        let set = service_set_blob(entries, timestamp);
+        let set_ptr = service_set_ptr(&set);
+        let unsigned = Self::new_service_address_set(service, label, of, &set_ptr, timestamp, &[0u8; 32]);
+        let eggs = sign(&unsigned.service_set_signing_bytes());
+        let blob = eggs_blob(&[&eggs]);
+        (Self::new_service_address_set(service, label, of, &set_ptr, timestamp, &eggs_ptr(&blob)), blob, set)
+    }
+    /// The key this service is named by. Meaningful on a `ServiceAddressSet` only.
+    pub fn service_key(&self) -> [u8; 32] {
+        rd32(&self.0, SV_KEY)
+    }
+    /// The hashed label, as [`service_label`] gives it. Meaningful on a `ServiceAddressSet` only.
+    pub fn service_label(&self) -> [u8; 32] {
+        rd32(&self.0, SV_LABEL)
+    }
+    /// Which one of its label this record is, where the label covers many; `None` where the label stands alone.
+    pub fn service_of(&self) -> Option<u64> {
+        (self.0[SV_OF_SAID] == 1).then(|| u64::from_le_bytes(self.0[SV_OF..SV_OF + 8].try_into().unwrap()))
+    }
+    /// The bytes a SERVICE KEY signs: domain ‖ service_key ‖ label ‖ of (a presence byte, then the number when stated) ‖ set_ptr ‖ timestamp.
+    /// The set is covered thru its content address, as a device's is. No handle: a service belongs to a key.
+    pub fn service_set_signing_bytes(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(SIGN_SERVICE_SET.len() + 32 + 32 + 1 + 8 + 32 + 8);
+        v.extend_from_slice(SIGN_SERVICE_SET);
+        v.extend_from_slice(&rd32(&self.0, SV_KEY));
+        v.extend_from_slice(&rd32(&self.0, SV_LABEL));
+        match self.service_of() {
+            Some(n) => {
+                v.push(1);
+                v.extend_from_slice(&n.to_le_bytes());
+            }
+            None => v.push(0),
+        }
         v.extend_from_slice(&self.set_ptr());
         v.extend_from_slice(&self.epoch().to_le_bytes());
         v
@@ -692,6 +805,164 @@ pub fn address_set_entries(blob: &[u8]) -> Option<Vec<SetAddr>> {
     Some(out)
 }
 
+// ════════════════════════════════════════════════════════════════════════════════════════════
+// SERVICE SETS — where a key's service answers, behind a content-addressed pointer.
+//
+// A device's set says where a device is; a service's says where a server is, and a server may have no number of its own (a bucket behind a shared front is reached by its name) or be one thing at a fixed place on somebody else's host (a carrier's own icon).
+// So an entry is a number or a name, says what is spoken there, and may name a place on the host.
+// The order is the signer's: a reader tries the first entry first, which is how a move is published (the new address first, the old one second).
+// ════════════════════════════════════════════════════════════════════════════════════════════
+
+/// What is spoken at a service's address. The numbers are forever: a set already published says them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceWay {
+    /// Plain HTTP over TCP.
+    Http = 0,
+    /// HTTP over TLS.
+    Https = 1,
+    /// Photon Transport.
+    PhotonTransport = 2,
+    /// The phonebook's own frames.
+    Phonebook = 3,
+    /// A way this build does not speak: a newer writer's. The entry is kept as written and a reader skips it.
+    Unknown = 255,
+}
+
+impl ServiceWay {
+    pub fn from_u64(n: u64) -> Self {
+        match n {
+            0 => ServiceWay::Http,
+            1 => ServiceWay::Https,
+            2 => ServiceWay::PhotonTransport,
+            3 => ServiceWay::Phonebook,
+            _ => ServiceWay::Unknown,
+        }
+    }
+}
+
+/// Where one entry of a service set points: a number, or a name where the host has none of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceAt {
+    Number(core::net::SocketAddr),
+    Name { host: String, port: u16 },
+}
+
+/// One address of a service's set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceAddr {
+    pub at: ServiceAt,
+    /// What is spoken there, as written: a [`ServiceWay`] number. Kept raw so a way this build does not know survives a read and a re-encode.
+    pub way: u64,
+    /// The place on the host, as the host spells it, where the service is one thing at a fixed place and not a server of its own.
+    pub path: Option<String>,
+}
+
+impl ServiceAddr {
+    pub fn way(&self) -> ServiceWay {
+        ServiceWay::from_u64(self.way)
+    }
+}
+
+/// Whether `host` is a DNS name a set may carry: one to 253 bytes of letters, digits, hyphens and dots.
+/// WHY/PROOF: the name is peer-written on read, and on the wire it is NUL-terminated text handed to a resolver; a byte outside this set (a NUL, a slash, a space) would end the field early or reach the resolver as something other than a name.
+fn service_host_ok(host: &str) -> bool {
+    !host.is_empty() && host.len() <= 253 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// Encode a service set as a complete VSF document stamped `timestamp`: one `addr` section per entry in the order given, a number as `ip` (`ni` v4, `nj` v6) or a name as `name` (`nn`), the port as `np`, the way as an unsigned, the path as ASCII text where there is one.
+/// More than [`SERVICE_SET_MAX`] entries, a name that is not a DNS name, or a path that is not ASCII is the caller's bug, and panics: a reader would refuse the set, and the service would be unreachable without a word.
+pub fn service_set_blob(entries: &[ServiceAddr], timestamp: i64) -> Vec<u8> {
+    use vsf::VsfType;
+    assert!(entries.len() <= SERVICE_SET_MAX, "a service set of {} entries is over the cap every reader holds", entries.len());
+    let mut b = vsf::VsfBuilder::new().creation_time_oscillations(timestamp).provenance_only();
+    for e in entries {
+        let mut fields = Vec::new();
+        let port = match &e.at {
+            ServiceAt::Number(addr) => {
+                let ip = match addr.ip() {
+                    core::net::IpAddr::V4(v4) => VsfType::ni(v4.octets()),
+                    core::net::IpAddr::V6(v6) => VsfType::nj(v6.octets()),
+                };
+                fields.push((String::from("ip"), ip));
+                addr.port()
+            }
+            ServiceAt::Name { host, port } => {
+                assert!(service_host_ok(host), "a service set names a host that is not a DNS name");
+                fields.push((String::from("name"), VsfType::nn(host.clone())));
+                *port
+            }
+        };
+        fields.push((String::from("port"), VsfType::np(port)));
+        fields.push((String::from("way"), VsfType::u(e.way as usize, false)));
+        if let Some(path) = &e.path {
+            fields.push((String::from("path"), VsfType::a(vsf::types::Ascii::new(path.clone()).expect("a service path is ASCII"))));
+        }
+        b = b.add_section(ADDR_SECTION, fields);
+    }
+    b.build().expect("a service set of typed fields always encodes")
+}
+
+/// The content address a service record stores for its set blob.
+pub fn service_set_ptr(blob: &[u8]) -> [u8; 32] {
+    *blake3::Hasher::new_derive_key(DOMAIN_SERVICE_SET_BLOB).update(blob).finalize().as_bytes()
+}
+
+/// Read a service set back in the order it was written. `None` when the document does not verify, holds more than [`SERVICE_SET_MAX`] entries, or an entry is neither a number nor a name, is both, lacks its port or its way, or carries a malformed name or path: a malformed set is absence, never a partial read.
+/// A numbered entry no peer can be reached at is dropped, as a device's is.
+pub fn service_set_entries(blob: &[u8]) -> Option<Vec<ServiceAddr>> {
+    use vsf::VsfType;
+    // WHY/PROOF: the blob is peer-written, and the cap bounds the parse before any of it is trusted.
+    if blob.len() > SERVICE_SET_BLOB_MAX {
+        return None;
+    }
+    let (header, end) = vsf::verification::read_verified(blob, None).ok()?;
+    let sections = header.sections(blob, end).ok()?;
+    // WHY/PROOF: peer-written, and a reader spends a connection attempt per entry; counted before any entry is read.
+    if sections.iter().filter(|s| s.name == ADDR_SECTION).count() > SERVICE_SET_MAX {
+        return None;
+    }
+    let mut out = Vec::new();
+    for s in sections.iter().filter(|s| s.name == ADDR_SECTION) {
+        let port = match s.get_field("port").and_then(|f| f.values.first())? {
+            VsfType::np(p) => *p,
+            _ => return None,
+        };
+        let way = s.uint("way")?;
+        let path = match s.get_field("path").and_then(|f| f.values.first()) {
+            None => None,
+            Some(VsfType::a(p)) => Some(String::from(p.as_str())),
+            Some(_) => return None,
+        };
+        let ip = s.get_field("ip").and_then(|f| f.values.first());
+        let name = s.get_field("name").and_then(|f| f.values.first());
+        let at = match (ip, name) {
+            (Some(VsfType::ni(b)), None) => ServiceAt::Number(core::net::SocketAddr::new(core::net::IpAddr::from(*b), port)),
+            (Some(VsfType::nj(b)), None) => ServiceAt::Number(core::net::SocketAddr::new(core::net::IpAddr::from(*b), port)),
+            // A port of zero names nothing to connect to, on a name as on a number.
+            (None, Some(VsfType::nn(host))) if service_host_ok(host) && port != 0 => ServiceAt::Name { host: host.clone(), port },
+            _ => return None,
+        };
+        if let ServiceAt::Number(addr) = &at {
+            if crate::traverse::gather::is_bogus_addr(addr) {
+                continue;
+            }
+        }
+        out.push(ServiceAddr { at, way, path });
+    }
+    Some(out)
+}
+
+/// The store's shape check on a service record's eggs: one list, with an egg of every family in [`SERVICE_EGGS`].
+/// A store holds no service key's bundle, so it verifies the anchor egg alone; this refuses a record that could never pass a reader, before it takes a slot.
+pub fn service_eggs_complete(blob: &[u8]) -> bool {
+    // WHY/PROOF: the blob is peer-written, and the cap bounds the parse.
+    if blob.len() > EGGS_BLOB_MAX {
+        return false;
+    }
+    let Some(lists) = eggs_blob_lists(blob, 1) else { return false };
+    scheme::covers_family(crate::pq::egg_mask(&lists[0]), SERVICE_EGGS)
+}
+
 /// How a reader judges a record's eggs: for a given signer, which bundle verifies it and which schemes its egg list must cover — or `None` for the anchor alone (Ed25519 from the key named in the record, nothing more required).
 /// [`anchor_only`](Self::anchor_only) answers `None` for everyone; that is what a reader without the chain can apply, and is exactly the assurance the old inline signature gave. A reader holding the fold answers a current member with the chain's declared bundle at its floor (a stripped list fails there), and a signer it does not know — a device that has since departed, consenting to its own removal — with `None`.
 pub struct EggPolicy<'a> {
@@ -785,8 +1056,12 @@ impl Slice {
         let mut s = self.ideal(key);
         while s < SLICE_SLOTS {
             let rec = self.at(s);
+            if rec.is_empty() {
+                return None;
+            }
             match rec.key() {
-                None => return None,
+                // A newer writer's kind: occupied, its key unknowable here, so it is stepped past and never ends the probe.
+                None => s += 1,
                 Some(k) if &k == key => return Some((s, rec)),
                 Some(k) if k.as_slice() > key.as_slice() => return None,
                 _ => s += 1,
@@ -809,12 +1084,14 @@ impl Slice {
         let mut s = self.ideal(&key);
         while s < SLICE_SLOTS {
             let occ = self.at(s);
+            if occ.is_empty() {
+                self.put(s, rec);
+                self.fill += 1;
+                return Ok(s);
+            }
             match occ.key() {
-                None => {
-                    self.put(s, rec);
-                    self.fill += 1;
-                    return Ok(s);
-                }
+                // A newer writer's kind is never written over and never moved by its own order (unknowable here): the insert steps past it.
+                None => s += 1,
                 Some(k) if k == key => {
                     if rec.epoch() <= occ.epoch() {
                         return Err(SliceError::StaleEpoch { stored: occ.epoch(), incoming: rec.epoch() });
@@ -895,7 +1172,8 @@ impl Slice {
     pub fn check_invariants(&self) -> Result<(), String> {
         let mut last: Option<Key> = None;
         for (slot, rec) in self.iter() {
-            let k = rec.key().ok_or("occupied slot with no key")?;
+            // A newer writer's kind has no key this build can compute; its place is that writer's to check.
+            let Some(k) = rec.key() else { continue };
             if self.ideal(&k) > slot {
                 return Err(format!("record left of its ideal: ideal {} at slot {slot}", self.ideal(&k)));
             }
@@ -955,6 +1233,21 @@ impl Record {
     }
     pub fn verify_address_set(&self, eggs: &[u8], set: &[u8]) -> bool {
         self.verify_address_set_with(eggs, set, &EggPolicy::anchor_only())
+    }
+
+    /// The service record's check: the service key signed it, the set blob is within its cap and hashes to the signed pointer, and it parses as a set.
+    /// `policy` is where the three eggs are asked for: a reader that ships the service key's bundle answers that key with the bundle and [`SERVICE_EGGS`]; [`EggPolicy::anchor_only`] checks the Ed25519 egg alone, which is what a store can do.
+    /// A record that passes says the key's holder wrote it, and nothing about what the service serves.
+    pub fn verify_service_set_with(&self, eggs: &[u8], set: &[u8], policy: &EggPolicy<'_>) -> bool {
+        self.kind() == RecordKind::ServiceAddressSet
+            // WHY/PROOF: the set is peer-written, and the cap bounds the work spent hashing and parsing hostile input.
+            && set.len() <= SERVICE_SET_BLOB_MAX
+            && service_set_ptr(set) == self.set_ptr()
+            && service_set_entries(set).is_some()
+            && self.verify_list(eggs, 0, 1, &self.service_key(), &self.service_set_signing_bytes(), policy)
+    }
+    pub fn verify_service_set(&self, eggs: &[u8], set: &[u8]) -> bool {
+        self.verify_service_set_with(eggs, set, &EggPolicy::anchor_only())
     }
 
     /// The placement was signed by the device that claims to have made it.
@@ -1598,7 +1891,7 @@ mod tests {
     fn an_old_reader_sees_a_set_record_as_empty() {
         let (rec, _, _) = Record::sign_device_address_set(&kp(7), B, &[2u8; 32], &sample_set(), 3);
         assert_eq!(rec.0[0], 4);
-        assert_eq!(RecordKind::from_byte(5), None, "an unknown kind byte is what an old reader's from_byte gives Empty for");
+        assert_eq!(RecordKind::from_byte(6), RecordKind::Unknown, "a kind byte this build does not know is occupied, never empty");
     }
 
     /// The record crosses the wire to the seed as its raw 256 bytes (the blob beside it) and is reconstructed there before `verify_address` runs.
@@ -1904,6 +2197,159 @@ mod tests {
         stripped.pointers.push(plan0[1].0);
         stripped.blobs.clear();
         assert!(!stripped.verify(&hp), "records without their blobs cannot verify");
+    }
+
+    fn sample_service() -> Vec<ServiceAddr> {
+        use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+        vec![
+            ServiceAddr { at: ServiceAt::Number(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 40)), 4383)), way: ServiceWay::PhotonTransport as u64, path: None },
+            ServiceAddr { at: ServiceAt::Number(SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7)), 80)), way: ServiceWay::Http as u64, path: None },
+            ServiceAddr { at: ServiceAt::Name { host: "kists.example.org".into(), port: 443 }, way: ServiceWay::Https as u64, path: Some("/favicon.ico".into()) },
+            ServiceAddr { at: ServiceAt::Number(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 41)), 9)), way: 77, path: Some("/a".into()) },
+        ]
+    }
+
+    /// A service's slot is its key, its label and which one of the label it is: each of the three moves it, "of nothing" and "of zero" are two slots, and no device's slot is one of them.
+    #[test]
+    fn a_service_slot_is_its_key_label_and_of() {
+        let (k, l) = ([3u8; 32], service_label("satellite images"));
+        let base = key_service(&k, &l, None);
+        assert_ne!(base, key_service(&[4u8; 32], &l, None));
+        assert_ne!(base, key_service(&k, &service_label("the gateway"), None));
+        assert_ne!(base, key_service(&k, &l, Some(0)), "of zero is not of nothing");
+        assert_ne!(key_service(&k, &l, Some(0)), key_service(&k, &l, Some(310410)));
+        assert_ne!(base, key_address_set(&k));
+        assert_ne!(base, key_address(&k));
+        assert_ne!(service_label("bootstrap"), *blake3::hash(b"bootstrap").as_bytes(), "the label is hashed under its own domain");
+    }
+
+    /// A service set keeps the order it was written in, numbers and names and paths and a way this build does not know, and its record verifies by the key named in it.
+    #[test]
+    fn a_service_set_reads_back_as_written_and_verifies() {
+        let svc = kp(11);
+        let label = service_label("carrier icon");
+        let entries = sample_service();
+        let (rec, eggs, set) = Record::sign_service_address_set(&pk(&svc), &label, Some(310410), &entries, 55, |msg| svc.eggs(msg, B));
+        assert_eq!(rec.0[0], 5);
+        assert_eq!(rec.kind(), RecordKind::ServiceAddressSet);
+        assert!(rec.verify_service_set(&eggs, &set));
+        assert_eq!(rec.key(), Some(key_service(&pk(&svc), &label, Some(310410))));
+        assert_eq!((rec.service_key(), rec.service_label(), rec.service_of(), rec.epoch(), rec.set_ptr()), (pk(&svc), label, Some(310410), 55, service_set_ptr(&set)));
+        let back = service_set_entries(&set).expect("a set we encoded reads back");
+        assert_eq!(back, entries, "the written order is the reader's order");
+        assert_eq!(back[3].way(), ServiceWay::Unknown, "a newer way is kept, for the reader to skip");
+        assert_eq!(back[3].way, 77);
+        assert!(set.len() < SERVICE_SET_BLOB_MAX);
+        assert!(!rec.verify_address_set(&eggs, &set), "a service record is not a device's set");
+        assert!(address_set_ptr(&set) != rec.set_ptr(), "nor does its set hash under the device set's domain");
+
+        let (alone, e2, s2) = Record::sign_service_address_set(&pk(&svc), &label, None, &entries, 55, |msg| svc.eggs(msg, B));
+        assert!(alone.verify_service_set(&e2, &s2));
+        assert_eq!(alone.service_of(), None);
+        assert_ne!(alone.key(), rec.key());
+        assert_ne!(alone.service_set_signing_bytes(), rec.service_set_signing_bytes());
+        assert_ne!(alone.service_set_signing_bytes(), Record::new_service_address_set(&pk(&svc), &label, Some(0), &alone.set_ptr(), 55, &[0u8; 32]).service_set_signing_bytes(), "of zero signs differently from of nothing");
+    }
+
+    /// Another key, another label, another of, another set or an edited set: none verifies under the eggs of the first.
+    #[test]
+    fn a_service_record_moved_or_edited_does_not_verify() {
+        let svc = kp(12);
+        let label = service_label("the gateway");
+        let entries = sample_service();
+        let (rec, eggs, set) = Record::sign_service_address_set(&pk(&svc), &label, None, &entries, 9, |msg| svc.eggs(msg, B));
+        let with = |service: &[u8; 32], label: &[u8; 32], of, set_ptr: &[u8; 32], at| Record::new_service_address_set(service, label, of, set_ptr, at, &rec.eggs_ptr());
+        assert!(with(&pk(&svc), &label, None, &rec.set_ptr(), 9).verify_service_set(&eggs, &set), "the same fields are the same record");
+        assert!(!with(&pk(&kp(13)), &label, None, &rec.set_ptr(), 9).verify_service_set(&eggs, &set), "another key");
+        assert!(!with(&pk(&svc), &service_label("bootstrap"), None, &rec.set_ptr(), 9).verify_service_set(&eggs, &set), "another label");
+        assert!(!with(&pk(&svc), &label, Some(0), &rec.set_ptr(), 9).verify_service_set(&eggs, &set), "another of");
+        assert!(!with(&pk(&svc), &label, None, &rec.set_ptr(), 10).verify_service_set(&eggs, &set), "another time");
+        let other = service_set_blob(&entries[..1], 9);
+        assert!(!rec.verify_service_set(&eggs, &other));
+        assert!(!with(&pk(&svc), &label, None, &service_set_ptr(&other), 9).verify_service_set(&eggs, &other), "re-pointing breaks the signature");
+        let mut edited = set.clone();
+        let last = edited.len() - 1;
+        edited[last] ^= 1;
+        assert!(!rec.verify_service_set(&eggs, &edited));
+    }
+
+    /// An entry that is a number and a name at once, or neither, or a name no resolver should be handed, makes the whole set absent; a numbered entry nobody can reach is dropped and the rest reads.
+    #[test]
+    fn a_malformed_service_entry_makes_the_set_absent() {
+        use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use vsf::VsfType;
+        let doc = |fields: Vec<(String, VsfType)>| vsf::VsfBuilder::new().creation_time_oscillations(1).provenance_only().add_section(ADDR_SECTION, fields).build().unwrap();
+        let f = |n: &str, v: VsfType| (String::from(n), v);
+        let good = doc(vec![f("ip", VsfType::ni([203, 0, 113, 1])), f("port", VsfType::np(80)), f("way", VsfType::u(0, false))]);
+        assert_eq!(service_set_entries(&good).map(|v| v.len()), Some(1));
+        let both = doc(vec![f("ip", VsfType::ni([203, 0, 113, 1])), f("name", VsfType::nn("a.example".into())), f("port", VsfType::np(80)), f("way", VsfType::u(0, false))]);
+        assert!(service_set_entries(&both).is_none(), "a number and a name at once");
+        let neither = doc(vec![f("port", VsfType::np(80)), f("way", VsfType::u(0, false))]);
+        assert!(service_set_entries(&neither).is_none(), "neither a number nor a name");
+        let no_way = doc(vec![f("ip", VsfType::ni([203, 0, 113, 1])), f("port", VsfType::np(80))]);
+        assert!(service_set_entries(&no_way).is_none(), "nothing said of what is spoken there");
+        for bad in ["", "a b.example", "a.example/x", "a.example:80"] {
+            let named = doc(vec![f("name", VsfType::nn(bad.into())), f("port", VsfType::np(80)), f("way", VsfType::u(0, false))]);
+            assert!(service_set_entries(&named).is_none(), "{bad:?} is not a DNS name");
+        }
+        let no_port = doc(vec![f("name", VsfType::nn("a.example".into())), f("port", VsfType::np(0)), f("way", VsfType::u(1, false))]);
+        assert!(service_set_entries(&no_port).is_none(), "a name with no port to connect to");
+
+        let mut entries = sample_service();
+        entries.insert(1, ServiceAddr { at: ServiceAt::Number(SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), 80)), way: 0, path: None });
+        let back = service_set_entries(&service_set_blob(&entries, 3)).expect("the rest still reads");
+        assert_eq!(back, sample_service(), "the unreachable number is dropped and the order holds");
+    }
+
+    /// THREE EGGS (owner, 2026-12-29): a reader that ships the service key's bundle holds the record to all three families, and the store refuses by shape a record that carries fewer.
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_service_record_is_held_to_three_eggs() {
+        let svc = crate::pq::SigningBundle::derive(b"a service key");
+        let full = svc.public();
+        let label = service_label("satellite images");
+        let entries = sample_service();
+        let (rec, eggs, set) = Record::sign_service_address_set(&full.ed25519(), &label, None, &entries, 21, |msg| svc.eggs(msg, SERVICE_EGGS));
+        let for_signer = |who: &[u8; 32]| (who == &full.ed25519()).then(|| (full.clone(), SERVICE_EGGS));
+        let three = EggPolicy { for_signer: &for_signer };
+        assert!(rec.verify_service_set_with(&eggs, &set, &three));
+        assert!(rec.verify_service_set(&eggs, &set), "the store's anchor check passes the same record");
+        assert!(service_eggs_complete(&eggs));
+
+        let (short, short_eggs, short_set) = Record::sign_service_address_set(&full.ed25519(), &label, None, &entries, 22, |msg| svc.eggs(msg, B));
+        assert!(short.verify_service_set(&short_eggs, &short_set), "its one egg is good");
+        assert!(!short.verify_service_set_with(&short_eggs, &short_set, &three), "and a reader refuses it");
+        assert!(!service_eggs_complete(&short_eggs), "as the store does, by shape");
+        assert!(!service_eggs_complete(&eggs_blob(&[&[], &[]])));
+    }
+
+    /// A kind this build does not know is occupied: a probe steps past it, an insert never lands on it, and a removal never drags it.
+    #[test]
+    fn an_unknown_kind_is_stepped_past_never_taken_for_empty() {
+        let (mut s, made) = populate(64);
+        let target = made[40];
+        let key = target.key().unwrap();
+        let (slot, _) = s.lookup(&key).unwrap();
+        let mut newer = Record::empty();
+        newer.0[0] = 6;
+        newer.0[1] = 0xAB;
+        assert_eq!(newer.kind(), RecordKind::Unknown);
+        assert!(!newer.is_empty());
+        assert_eq!(newer.key(), None);
+        // The newer record sits at the target's ideal slot, the target one slot on: the probe must pass over the first to reach the second.
+        let ideal = slot_of(&key, TB);
+        let mut t = Slice::new(TB, 0);
+        t.put(ideal, &newer);
+        t.put(ideal + 1, &target);
+        t.fill = 2;
+        assert_eq!(t.lookup(&key).map(|(at, _)| at), Some(ideal + 1));
+        t.check_invariants().expect("a newer kind breaks no invariant this build can check");
+        let again = Record::new_device_pointer(&target.handle_proof(), target.index(), &[9u8; 32], 200, &[8u8; 32], &[0u8; 32]);
+        assert_eq!(t.insert(&again), Ok(ideal + 1), "a later write of the same key replaces it in place");
+        assert_eq!(t.at(ideal).0, newer.0, "and the newer record is untouched");
+        assert_eq!(t.iter().count(), 2);
+        assert_eq!(Slice::from_bytes(TB, 0, t.as_bytes().to_vec()).unwrap().fill(), 2, "it counts as occupied");
+        let _ = (&mut s, slot);
     }
 
 }
