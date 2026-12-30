@@ -169,3 +169,28 @@ The first slice of ferros's fleet session is built on this module (ferros docs/F
 
 Taken without a decision, since they change no behaviour: the four section names are public (`HELLO`, `WELCOME`, `ASK`, `ANSWER`) with `kind(bytes)` to tell which one a document is, and `roots` gives the one function from a typed handle to the identity roots (IDENTITY.md replaces it in one place).
 Left for their own pass: `traverse::session` taking time as an argument so it builds without std (Photon's traversal rides on it, so it wants a field check), and a plain relay endpoint on fgtw.org (the worker's, and a deploy).
+
+## 8. The command line rules (2026-12-30)
+
+The owner agreed these with the ferros session on 2026-12-30 ("Deal" on the list, then "Agreed on the CLI rules, send it, build it!"); they reached this file relayed by that session, and the wording of rules 3 to 12 is its proposal as he agreed it.
+The owner, 2026-12-09: "When you go into the settings for that device and enable CLI access, you can then from any attested machine of yours in the world, ideally over USB cuz faster, but do anything you want except for remove/add that device from a fleet."
+They bind every command surface between a person's attested machines: the bridge's verbs, an embedding's local door (section 5b), and whatever an app adds under its own domain.
+The text lives here once. Each receiver enforces it in its own code: ferros for a ferros device, Photon for a machine running Photon. A sender is never trusted to enforce anything; it may refuse early as a courtesy.
+
+0. **The device's own switch.** The switch in that device's settings enables the command line; attestation alone lets nobody in.
+1. **The same person's attested machines only**, over any carrier.
+2. **No adding or removing that device from a fleet.**
+3. **No handle in a command**: never an argument, a pipe or an environment variable. Anything that needs one asks on the device's glass. This covers minting, joining and recovery.
+4. **The switch is turned on only on the glass.** Turning it off from the command line is fine.
+5. **Nothing that removes the person's way back in**: no verb locks the bootloader, wipes the vault, renews the device secret, or starts Android without the existing gate. Those stay on the glass. (Open: this may be too broad for the bench; which of them a development build still reaches is the owner's to say, verb by verb.)
+6. **No signing with a held key.** A command may carry something already signed; it never has the device or the host sign with the ferros key or a developer key on its own.
+7. **No answering for the person.** A permission question, a stow offer or a fleet question is answered on the glass; a command may show that one waits.
+8. **Keys never leave.** No verb exports a private key, the ira, the wairua or a kist's sealed data in the clear. Sealed exports are fine.
+9. **Every command is on the record.** The device's kept log gets a line naming the verb and which machine sent it.
+10. **A refusal says why.** No silent failure, and no fallback to a weaker path.
+11. **VSF both ways.** Requests and replies are complete VSF documents; the device parses no text grammar. Text is only what the host prints.
+12. **Reading is unrestricted; a change is one command, one effect**, with nothing chained onto it silently.
+
+How they sit with the laws of section 1: rules 0 and 1 are laws 2 and 0, rule 2 and rule 3 sharpen law 7, rule 11 is laws 3 and 5.
+Rules 2 to 8 name things no verb does, and `VERBS` holds no such verb today, so there is no typed list of forbidden verbs to keep: a thing that is not a line of a list does not exist (law 4). The rules are the test every new line is read against.
+Open, the owner's to decide: the shell verbs (`shell.run` and its two neighbours) hand the operator the host's user account, and a receiver cannot hold an arbitrary shell command to rules 4 to 8 by reading it. What holds today is what the account itself cannot do without the glass (on Photon the switch and every identity act ask for the handle typed in the window, and the vault is sealed). Whether that is enough, or the shell needs its own switch apart from the other verbs (section 6.1, per-verb switches), is not settled.
