@@ -306,13 +306,15 @@ pub struct DeviceSetting {
     pub value: VsfType,
     pub updated: i64,
     pub linked: bool,
+    /// A removed key stays as a tombstone so an older copy of the map cannot bring it back: the map merges entry by entry.
+    pub tombstone: bool,
 }
 
-/// A device's settings map. Authored ONLY by that device (single-writer), so merge is newest-copy-wins on `updated` — no per-key CRDT needed. Membership (the fleet fold) is the authority on which devices exist; a removed device's map is dropped by the app at reconcile, not tombstoned here.
+/// A device's settings map. Written by every app on that device (Photon, RustDesk), each holding its own copy, so the merge is entry by entry ([`merge_device_settings`]); until 2026-12-30 it was the whole map with the newest `updated`, which let one app's write roll back the other's entries. Membership (the fleet fold) is the authority on which devices exist; a removed device's map is dropped by the app at reconcile, not tombstoned here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceSettings {
     pub device_pubkey: [u8; 32],
-    /// Stamp of the newest write in this map — the whole-map logical clock for newest-copy-wins.
+    /// Stamp of the newest write in this map.
     pub updated: i64,
     pub entries: Vec<DeviceSetting>,
 }
@@ -403,6 +405,8 @@ fn devices_section_bytes(devices: &[DeviceSettings]) -> Vec<u8> {
                         VsfType::e(EtType::e6(e.updated)),
                         label("linked"),
                         VsfType::u3(e.linked as u8),
+                        label("tombstone"),
+                        VsfType::u3(e.tombstone as u8),
                     ],
                 )
                 .expect("device entry row");
@@ -430,7 +434,9 @@ fn decode_devices_section(sec: &SectionBuilder) -> Vec<DeviceSettings> {
             (get_key(&m, "key"), get_value(&m, "value"), get_e6(&m, "entry_updated"))
         {
             let linked = get_u3(&m, "linked").unwrap_or(0) != 0;
-            slot.entries.push(DeviceSetting { key, value, updated: entry_updated, linked });
+            // Absent in a map written before 2026-12-30, where nothing was ever removed: a live entry.
+            let tombstone = get_u3(&m, "tombstone").unwrap_or(0) != 0;
+            slot.entries.push(DeviceSetting { key, value, updated: entry_updated, linked, tombstone });
         }
     }
     out
@@ -557,26 +563,33 @@ pub fn merge_global_settings(a: Vec<SettingEntry>, b: Vec<SettingEntry>) -> Vec<
     )
 }
 
-/// Canonical ordering key for a device map — entries sorted by field, for the deterministic tie-break below. (This replaced a serialized-bytes comparison: the document codec stamps a creation time, so its bytes are no longer a stable order.)
-fn device_map_canon(d: &DeviceSettings) -> Vec<(&str, Vec<u8>, i64, bool)> {
-    let mut rows: Vec<_> = d
-        .entries
-        .iter()
-        // The typed value orders by its FLATTENED wire bytes — pure and identical on every device, which is all a tie-break needs.
-        .map(|e| (e.key.as_str(), e.value.flatten(), e.updated, e.linked))
-        .collect();
-    rows.sort();
-    rows
+/// Should entry `e` replace `cur` (the same key of the same device's map)? The later write; on an exact tie a tombstone (a removal is conservative, as in the global layer), then the greater value bytes, then the unlinked one: a total order, so the merge is the same in either direction.
+fn device_entry_newer(e: &DeviceSetting, cur: &DeviceSetting) -> bool {
+    // The typed value orders by its FLATTENED wire bytes, pure and identical on every device, which is all a tie-break needs.
+    e.updated > cur.updated || (e.updated == cur.updated && (e.tombstone, e.value.flatten(), !e.linked) > (cur.tombstone, cur.value.flatten(), !cur.linked))
 }
 
-/// Merge the per-device maps: union by device pubkey, whole-map newest-copy-wins on the map's `updated` (single-writer, so a tie means identical content in practice; the canonical entry ordering breaks it deterministically anyway). A device absent from one side is kept — an offline device's map must survive every merge it isn't present for.
+/// Merge the per-device maps: union by device pubkey, and within one device's map union by key, last writer wins per ENTRY on the entry's own `updated`. A device absent from one side is kept, since an offline device's map must survive.
+/// Entry by entry because a device's map has more than one writer: every app on the device (Photon, RustDesk) holds its own copy and writes its own keys. Whole-map newest-copy-wins (until 2026-12-30) let the app that wrote last carry its stale copy of the other's keys over the other's newer ones: Photon stamped the map on every window move and RustDesk's published addresses went back a month.
+/// A removed key is a tombstone entry, or the copy that still holds it would bring it back. The map's `updated` is the later of the two.
 pub fn merge_device_settings(a: Vec<DeviceSettings>, b: Vec<DeviceSettings>) -> Vec<DeviceSettings> {
-    merge_by_key(
-        a,
-        b,
-        |x, y| x.device_pubkey.cmp(&y.device_pubkey),
-        |d, cur| d.updated > cur.updated || (d.updated == cur.updated && device_map_canon(d) > device_map_canon(cur)),
-    )
+    let mut out = a;
+    out.extend(b);
+    out.sort_by(|x, y| x.device_pubkey.cmp(&y.device_pubkey));
+    let mut merged: Vec<DeviceSettings> = Vec::with_capacity(out.len());
+    for d in out {
+        match merged.last_mut() {
+            Some(held) if held.device_pubkey == d.device_pubkey => {
+                if d.updated > held.updated {
+                    held.updated = d.updated;
+                }
+                held.entries = merge_by_key(core::mem::take(&mut held.entries), d.entries, |x, y| x.key.cmp(&y.key), device_entry_newer);
+            }
+            // A map met once still goes thru the entry merge, so a copy that holds one key twice comes out with one and every map leaves in key order.
+            _ => merged.push(DeviceSettings { device_pubkey: d.device_pubkey, updated: d.updated, entries: merge_by_key(d.entries, Vec::new(), |x, y| x.key.cmp(&y.key), device_entry_newer) }),
+        }
+    }
+    merged
 }
 
 /// Merge two full fleet states — the one call a puller makes: roster LWW + global-settings LWW + device newest-copy-wins.
@@ -794,7 +807,7 @@ mod tests {
     }
 
     fn dev_setting(key: &str, value: &[u8], updated: i64, linked: bool) -> DeviceSetting {
-        DeviceSetting { key: key.to_string(), value: VsfType::hR(value.to_vec()), updated, linked }
+        DeviceSetting { key: key.to_string(), value: VsfType::hR(value.to_vec()), updated, linked, tombstone: false }
     }
 
     #[test]
@@ -854,18 +867,64 @@ mod tests {
     }
 
     #[test]
-    fn device_settings_merge_is_newest_copy_wins_and_keeps_absent_devices() {
+    fn device_settings_merge_is_per_entry_and_keeps_absent_devices() {
         let stale = device_map(7, 100, vec![dev_setting("k", &[1], 100, true)]);
         let fresh = device_map(7, 200, vec![dev_setting("k", &[2], 200, false)]);
         let other = device_map(8, 50, vec![]);
         let ab = merge_device_settings(vec![stale.clone(), other.clone()], vec![fresh.clone()]);
         let ba = merge_device_settings(vec![fresh], vec![stale, other]);
         assert_eq!(ab, ba);
-        // Device 7 took the newer whole map (link bit + value together — never a cross-copy mix).
+        // The later write of the key wins whole (link bit and value together).
         let seven = ab.iter().find(|d| d.device_pubkey == [7; 32]).unwrap();
+        assert_eq!((seven.updated, seven.entries.len()), (200, 1));
         assert_eq!(seven.entries[0].value, VsfType::hR(vec![2]));
         assert!(!seven.entries[0].linked);
         // Device 8, absent from one side, survives the merge (offline device's map persists).
         assert!(ab.iter().any(|d| d.device_pubkey == [8; 32]));
     }
+
+    /// TWO WRITERS ON ONE DEVICE (2026-12-30, the Mac): Photon stamps the map on every window move from a copy that holds RustDesk's addresses as they were a month ago. Its copy has the newer map stamp, and RustDesk's newer entries still win.
+    #[test]
+    fn one_apps_write_never_rolls_back_the_other_apps_entries() {
+        let photon = device_map(7, 900, vec![dev_setting("display.window.pos", &[9], 900, false), dev_setting("rustdesk.tcp", &[1], 100, false)]);
+        let rustdesk = device_map(7, 800, vec![dev_setting("display.window.pos", &[3], 300, false), dev_setting("rustdesk.tcp", &[2], 800, false), dev_setting("rustdesk.id", &[5], 800, false)]);
+        let ab = merge_device_settings(vec![photon.clone()], vec![rustdesk.clone()]);
+        let ba = merge_device_settings(vec![rustdesk.clone()], vec![photon.clone()]);
+        assert_eq!(ab, ba, "the same in either direction");
+        let value = |k: &str| ab[0].entries.iter().find(|e| e.key == k).map(|e| e.value.clone());
+        assert_eq!(ab[0].updated, 900);
+        assert_eq!(value("display.window.pos"), Some(VsfType::hR(vec![9])), "Photon's newer key");
+        assert_eq!(value("rustdesk.tcp"), Some(VsfType::hR(vec![2])), "RustDesk's newer key, under the older map stamp");
+        assert_eq!(value("rustdesk.id"), Some(VsfType::hR(vec![5])), "a key only one copy holds is kept");
+        // Idempotent and associative: folding a copy in again, or in another grouping, changes nothing.
+        assert_eq!(merge_device_settings(ab.clone(), vec![photon.clone()]), ab);
+        let third = device_map(7, 850, vec![dev_setting("rustdesk.udp", &[7], 850, false)]);
+        let left = merge_device_settings(merge_device_settings(vec![photon.clone()], vec![rustdesk.clone()]), vec![third.clone()]);
+        let right = merge_device_settings(vec![photon], merge_device_settings(vec![rustdesk], vec![third]));
+        assert_eq!(left, right);
+    }
+
+    /// A removed key is a tombstone: the copy that still holds it live does not bring it back, a later write of the key does, and the tombstone crosses the wire.
+    #[test]
+    fn a_removed_device_key_stays_removed_against_an_older_copy() {
+        let mut gone = dev_setting("rustdesk.lan", &[0], 500, false);
+        gone.tombstone = true;
+        let holds = device_map(7, 600, vec![dev_setting("rustdesk.lan", &[4], 200, false), dev_setting("k", &[1], 600, true)]);
+        let removed = device_map(7, 500, vec![gone.clone()]);
+        let m = merge_device_settings(vec![holds.clone()], vec![removed.clone()]);
+        assert_eq!(m, merge_device_settings(vec![removed.clone()], vec![holds]));
+        assert!(m[0].entries.iter().find(|e| e.key == "rustdesk.lan").unwrap().tombstone);
+        // An exact tie goes to the removal.
+        let tie = device_map(7, 500, vec![dev_setting("rustdesk.lan", &[4], 500, false)]);
+        assert!(merge_device_settings(vec![tie], vec![removed.clone()])[0].entries[0].tombstone);
+        // A later write of the key is the key back.
+        let back = device_map(7, 700, vec![dev_setting("rustdesk.lan", &[8], 700, false)]);
+        assert!(!merge_device_settings(vec![removed.clone()], vec![back])[0].entries[0].tombstone);
+        // The wire keeps it.
+        let (_, devices) = settings_from_bytes(&settings_to_bytes(&[], &[removed])).expect("round trip");
+        assert!(devices[0].entries[0].tombstone);
+        let (_, live) = settings_from_bytes(&settings_to_bytes(&[], &[device_map(7, 1, vec![dev_setting("k", &[1], 1, true)])])).expect("round trip");
+        assert!(!live[0].entries[0].tombstone);
+    }
+
 }
