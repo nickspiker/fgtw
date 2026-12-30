@@ -172,5 +172,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root dla zdalnych poleceń jest włączony"),
         Msg::SecRootOff => o.write_str("Root dla zdalnych poleceń jest wyłączony"),
         Msg::SecRootRefused => o.write_str("Ten komputer nie przyznał roota"),
+        Msg::SecShell { on } => o.write_str(if on { "zdalna powłoka: włączona" } else { "zdalna powłoka: wyłączona" }),
+        Msg::SecShellHint => o.write_str("Pozwala twoim innym urządzeniom uruchamiać dowolne polecenie na tym komputerze, jako ty. To wszystko, co twoje konto może tu zrobić, więc włącz to tylko wtedy, gdy ufasz każdemu swojemu urządzeniu tak jak temu. Wymaga zdalnego sterowania. Wyłączona, dopóki nie włączysz jej tutaj swoim handle, a każde polecenie jest zapisywane w dzienniku tego urządzenia."),
+        Msg::SecShellEnableAsk => o.write_str("Wpisz swój handle, by WŁĄCZYĆ zdalną powłokę. Potem twoje inne urządzenia będą mogły uruchamiać dowolne polecenie na tym komputerze jako ty."),
+        Msg::SecShellDisableAsk => o.write_str("Wpisz swój handle, by wyłączyć zdalną powłokę:"),
+        Msg::SecShellOn => o.write_str("Zdalna powłoka jest włączona"),
+        Msg::SecShellOff => o.write_str("Zdalna powłoka jest wyłączona"),
+        Msg::SecShellOpen(n) => write!(o, "{n} ma tu otwartą powłokę"),
     }
 }

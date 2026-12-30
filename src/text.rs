@@ -445,6 +445,19 @@ pub enum Msg<'a> {
     SecRootOff,
     /// Photon's. One-line. Said when the computer's own prompt was cancelled or refused, so the switch stayed off.
     SecRootRefused,
+    /// Photon's. One-line. The remote shell switch's pill, as it stands: the person's other devices running any command here.
+    SecShell { on: bool },
+    /// Photon's. Wrapping. Under the shell switch: that it hands the other devices this account, that it needs remote control, that it is off until turned on here, and that each command is logged.
+    SecShellHint,
+    /// Photon's. Wrapping. Over the handle box when the shell switch is being turned on.
+    SecShellEnableAsk,
+    /// Photon's. Wrapping. Over the handle box when the shell switch is being turned off.
+    SecShellDisableAsk,
+    /// Photon's. One-line. Said when the shell switch has gone on, and when it has gone off.
+    SecShellOn,
+    SecShellOff,
+    /// Photon's. One-line. Shown while one of the person's other devices, named, has a shell running on this one.
+    SecShellOpen(&'a str),
 }
 
 /// Message `m` in language `l`, written into `o`.
@@ -625,6 +638,14 @@ mod tests {
         add(Msg::SecRootOn, 0, true);
         add(Msg::SecRootOff, 0, true);
         add(Msg::SecRootRefused, 0, true);
+        add(Msg::SecShell { on: false }, 0, true);
+        add(Msg::SecShell { on: true }, 0, true);
+        add(Msg::SecShellHint, 0, false);
+        add(Msg::SecShellEnableAsk, 0, false);
+        add(Msg::SecShellDisableAsk, 0, false);
+        add(Msg::SecShellOn, 0, true);
+        add(Msg::SecShellOff, 0, true);
+        add(Msg::SecShellOpen(H), 1, true);
         v
     }
 

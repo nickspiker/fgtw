@@ -159,5 +159,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root für Fernbefehle ist an"),
         Msg::SecRootOff => o.write_str("Root für Fernbefehle ist aus"),
         Msg::SecRootRefused => o.write_str("Dieser Computer hat Root nicht gewährt"),
+        Msg::SecShell { on } => o.write_str(if on { "Fern-Shell: an" } else { "Fern-Shell: aus" }),
+        Msg::SecShellHint => o.write_str("Lässt deine anderen Geräte jeden Befehl auf diesem Computer ausführen, als du. Das ist alles, was dein Konto hier kann. Schalte es also nur ein, wenn du jedem deiner Geräte so vertraust wie diesem. Es braucht die Fernsteuerung. Aus, bis du es hier mit deinem Handle einschaltest, und jeder Befehl wird ins Protokoll dieses Geräts geschrieben."),
+        Msg::SecShellEnableAsk => o.write_str("Tippe dein Handle, um die Fern-Shell EINZUSCHALTEN. Danach können deine anderen Geräte jeden Befehl auf diesem Computer als du ausführen."),
+        Msg::SecShellDisableAsk => o.write_str("Tippe dein Handle, um die Fern-Shell auszuschalten:"),
+        Msg::SecShellOn => o.write_str("Die Fern-Shell ist an"),
+        Msg::SecShellOff => o.write_str("Die Fern-Shell ist aus"),
+        Msg::SecShellOpen(n) => write!(o, "{n} hat hier eine Shell offen"),
     }
 }

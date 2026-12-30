@@ -153,5 +153,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root kwa amri za mbali imewashwa"),
         Msg::SecRootOff => o.write_str("Root kwa amri za mbali imezimwa"),
         Msg::SecRootRefused => o.write_str("Kompyuta hii haikutoa root"),
+        Msg::SecShell { on } => o.write_str(if on { "ganda la mbali: limewashwa" } else { "ganda la mbali: limezimwa" }),
+        Msg::SecShellHint => o.write_str("Huruhusu vifaa vyako vingine kuendesha amri yoyote kwenye kompyuta hii, kama wewe. Hiyo ni kila kitu ambacho akaunti yako inaweza kufanya hapa, kwa hiyo washa tu ikiwa unaamini kila kifaa chako kama unavyoamini hiki. Linahitaji udhibiti wa mbali. Limezimwa hadi uliwashe hapa kwa handle yako, na kila amri huandikwa kwenye kumbukumbu ya kifaa hiki."),
+        Msg::SecShellEnableAsk => o.write_str("Andika handle yako ili KUWASHA ganda la mbali. Baada ya hii, vifaa vyako vingine vinaweza kuendesha amri yoyote kwenye kompyuta hii kama wewe."),
+        Msg::SecShellDisableAsk => o.write_str("Andika handle yako ili kuzima ganda la mbali:"),
+        Msg::SecShellOn => o.write_str("Ganda la mbali limewashwa"),
+        Msg::SecShellOff => o.write_str("Ganda la mbali limezimwa"),
+        Msg::SecShellOpen(n) => write!(o, "{n} ina ganda lililo wazi hapa"),
     }
 }

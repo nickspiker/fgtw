@@ -152,5 +152,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Naka-on ang root para sa remote na command"),
         Msg::SecRootOff => o.write_str("Naka-off ang root para sa remote na command"),
         Msg::SecRootRefused => o.write_str("Hindi nagbigay ng root ang computer na ito"),
+        Msg::SecShell { on } => o.write_str(if on { "remote shell: naka-on" } else { "remote shell: naka-off" }),
+        Msg::SecShellHint => o.write_str("Pinapayagan ang iba mong device na magpatakbo ng kahit anong command sa computer na ito, bilang ikaw. Iyan ang lahat ng kayang gawin ng account mo rito, kaya i-on lang ito kung pinagkakatiwalaan mo ang bawat device mo gaya ng pagtitiwala mo rito. Kailangan nito ang remote control. Naka-off hangga't hindi mo ito ino-on dito gamit ang handle mo, at bawat command ay isinusulat sa log ng device na ito."),
+        Msg::SecShellEnableAsk => o.write_str("I-type ang handle mo para I-ON ang remote shell. Pagkatapos nito, makakapagpatakbo na ang iba mong device ng kahit anong command sa computer na ito bilang ikaw."),
+        Msg::SecShellDisableAsk => o.write_str("I-type ang handle mo para i-off ang remote shell:"),
+        Msg::SecShellOn => o.write_str("Naka-on ang remote shell"),
+        Msg::SecShellOff => o.write_str("Naka-off ang remote shell"),
+        Msg::SecShellOpen(n) => write!(o, "May bukas na shell dito ang {n}"),
     }
 }

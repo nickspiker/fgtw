@@ -152,5 +152,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root for remote commands is on"),
         Msg::SecRootOff => o.write_str("Root for remote commands is off"),
         Msg::SecRootRefused => o.write_str("This computer did not grant root"),
+        Msg::SecShell { on } => o.write_str(if on { "remote shell: on" } else { "remote shell: off" }),
+        Msg::SecShellHint => o.write_str("Lets your other devices run any command on this computer, as you. That is everything your account here can do, so turn it on only if you trust every device of yours as you trust this one. It needs remote control. Off until you turn it on here with your handle, and every command is written to this device's log."),
+        Msg::SecShellEnableAsk => o.write_str("Type your handle to turn the remote shell ON. After this, your other devices can run any command on this computer as you."),
+        Msg::SecShellDisableAsk => o.write_str("Type your handle to turn the remote shell off:"),
+        Msg::SecShellOn => o.write_str("The remote shell is on"),
+        Msg::SecShellOff => o.write_str("The remote shell is off"),
+        Msg::SecShellOpen(n) => write!(o, "{n} has a shell open here"),
     }
 }

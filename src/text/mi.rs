@@ -153,5 +153,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Kua kā te root mō ngā tono tawhiti"),
         Msg::SecRootOff => o.write_str("Kua weto te root mō ngā tono tawhiti"),
         Msg::SecRootRefused => o.write_str("Kāore tēnei rorohiko i tuku root"),
+        Msg::SecShell { on } => o.write_str(if on { "anga tawhiti: kā" } else { "anga tawhiti: weto" }),
+        Msg::SecShellHint => o.write_str("Ka tuku i ō atu pūrere kia whakahaere i tētahi tono ahakoa he aha i tēnei rorohiko, hei koe. Koia katoa ngā mea ka taea e tō pūkete i konei, nō reira whakakāngia anake mēnā e whakapono ana koe ki ia pūrere āu pērā i tēnei. Me kā te mana tawhiti. Ka weto tonu kia whakakāngia e koe i konei mā tō handle, ā, ka tuhia ia tono ki te rangitaki o tēnei pūrere."),
+        Msg::SecShellEnableAsk => o.write_str("Tāurua tō handle hei WHAKAKĀ i te anga tawhiti. I muri i tēnei, ka taea e ō atu pūrere te whakahaere i tētahi tono ahakoa he aha i tēnei rorohiko hei koe."),
+        Msg::SecShellDisableAsk => o.write_str("Tāurua tō handle hei whakaweto i te anga tawhiti:"),
+        Msg::SecShellOn => o.write_str("Kua kā te anga tawhiti"),
+        Msg::SecShellOff => o.write_str("Kua weto te anga tawhiti"),
+        Msg::SecShellOpen(n) => write!(o, "He anga tuwhera tā {n} i konei"),
     }
 }

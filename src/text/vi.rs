@@ -152,5 +152,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root cho lệnh từ xa đang bật"),
         Msg::SecRootOff => o.write_str("Root cho lệnh từ xa đang tắt"),
         Msg::SecRootRefused => o.write_str("Máy tính này không cấp root"),
+        Msg::SecShell { on } => o.write_str(if on { "shell từ xa: bật" } else { "shell từ xa: tắt" }),
+        Msg::SecShellHint => o.write_str("Cho phép các thiết bị khác của bạn chạy bất kỳ lệnh nào trên máy tính này, với tư cách là bạn. Đó là mọi thứ tài khoản của bạn làm được ở đây, nên chỉ bật khi bạn tin từng thiết bị của mình như tin thiết bị này. Cần bật điều khiển từ xa. Tắt cho đến khi bạn bật tại đây bằng handle của bạn, và mọi lệnh đều được ghi vào nhật ký của thiết bị này."),
+        Msg::SecShellEnableAsk => o.write_str("Gõ handle của bạn để BẬT shell từ xa. Sau đó, các thiết bị khác của bạn có thể chạy bất kỳ lệnh nào trên máy tính này với tư cách là bạn."),
+        Msg::SecShellDisableAsk => o.write_str("Gõ handle của bạn để tắt shell từ xa:"),
+        Msg::SecShellOn => o.write_str("Shell từ xa đang bật"),
+        Msg::SecShellOff => o.write_str("Shell từ xa đang tắt"),
+        Msg::SecShellOpen(n) => write!(o, "{n} đang mở một shell ở đây"),
     }
 }

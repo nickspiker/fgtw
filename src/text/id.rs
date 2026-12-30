@@ -153,5 +153,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root untuk perintah jarak jauh aktif"),
         Msg::SecRootOff => o.write_str("Root untuk perintah jarak jauh nonaktif"),
         Msg::SecRootRefused => o.write_str("Komputer ini tidak memberikan root"),
+        Msg::SecShell { on } => o.write_str(if on { "shell jarak jauh: aktif" } else { "shell jarak jauh: nonaktif" }),
+        Msg::SecShellHint => o.write_str("Mengizinkan perangkatmu yang lain menjalankan perintah apa pun di komputer ini, sebagai kamu. Itu berarti semua yang bisa dilakukan akunmu di sini, jadi aktifkan hanya jika kamu memercayai setiap perangkatmu seperti kamu memercayai yang ini. Perlu kendali jarak jauh. Nonaktif sampai kamu mengaktifkannya di sini dengan handle-mu, dan setiap perintah ditulis ke log perangkat ini."),
+        Msg::SecShellEnableAsk => o.write_str("Ketik handle-mu untuk MENGAKTIFKAN shell jarak jauh. Setelah ini, perangkatmu yang lain dapat menjalankan perintah apa pun di komputer ini sebagai kamu."),
+        Msg::SecShellDisableAsk => o.write_str("Ketik handle-mu untuk menonaktifkan shell jarak jauh:"),
+        Msg::SecShellOn => o.write_str("Shell jarak jauh aktif"),
+        Msg::SecShellOff => o.write_str("Shell jarak jauh nonaktif"),
+        Msg::SecShellOpen(n) => write!(o, "{n} membuka shell di sini"),
     }
 }

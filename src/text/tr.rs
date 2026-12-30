@@ -153,5 +153,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Uzak komutlar için root açık"),
         Msg::SecRootOff => o.write_str("Uzak komutlar için root kapalı"),
         Msg::SecRootRefused => o.write_str("Bu bilgisayar root vermedi"),
+        Msg::SecShell { on } => o.write_str(if on { "uzak kabuk: açık" } else { "uzak kabuk: kapalı" }),
+        Msg::SecShellHint => o.write_str("Diğer cihazlarının bu bilgisayarda senin adına her komutu çalıştırmasına izin verir. Bu, hesabının burada yapabildiği her şeydir, bu yüzden yalnızca her cihazına bu cihaza güvendiğin kadar güveniyorsan aç. Uzaktan kontrol gerekir. Burada handle'ınla açana kadar kapalıdır ve her komut bu cihazın günlüğüne yazılır."),
+        Msg::SecShellEnableAsk => o.write_str("Uzak kabuğu AÇMAK için handle'ını yaz. Bundan sonra diğer cihazların bu bilgisayarda senin adına her komutu çalıştırabilir."),
+        Msg::SecShellDisableAsk => o.write_str("Uzak kabuğu kapatmak için handle'ını yaz:"),
+        Msg::SecShellOn => o.write_str("Uzak kabuk açık"),
+        Msg::SecShellOff => o.write_str("Uzak kabuk kapalı"),
+        Msg::SecShellOpen(n) => write!(o, "{n} burada bir kabuk açtı"),
     }
 }

@@ -193,4 +193,18 @@ The text lives here once. Each receiver enforces it in its own code: ferros for 
 
 How they sit with the laws of section 1: rules 0 and 1 are laws 2 and 0, rule 2 and rule 3 sharpen law 7, rule 11 is laws 3 and 5.
 Rules 2 to 8 name things no verb does, and `VERBS` holds no such verb today, so there is no typed list of forbidden verbs to keep: a thing that is not a line of a list does not exist (law 4). The rules are the test every new line is read against.
-Open, the owner's to decide: the shell verbs (`shell.run` and its two neighbours) hand the operator the host's user account, and a receiver cannot hold an arbitrary shell command to rules 4 to 8 by reading it. What holds today is what the account itself cannot do without the glass (on Photon the switch and every identity act ask for the handle typed in the window, and the vault is sealed). Whether that is enough, or the shell needs its own switch apart from the other verbs (section 6.1, per-verb switches), is not settled.
+### The shell is the stated exception (owner, 2026-12-30: "Agreed.")
+
+`shell.run`, `shell.signal` and `shell.reset` hand the operator the host's user account, and no receiver can hold an arbitrary command to rules 4 to 8 by reading it. So the shell is not policed; it is switched, shown and recorded.
+
+0. **Its own switch.** A host offers the shell verbs only by a switch of their own, apart from the switch for every other verb: off on a new device, turned on only on the glass with the handle typed, and only while the first switch is on. With it off they are not lines of the host's table and a request for one names nothing (law 2, law 3).
+1. **Held at the act.** Rules 2 to 8 bind verbs. For the shell they are held where the thing is done: whatever the rules forbid must ask on the glass at the thing itself, as every handle-gated act does.
+2. **What the account can do anyway is said plainly.** A shell as the person's user can delete the vault's files and read a key that sits on that machine's disk. Turning the shell on for a device is trusting every other attested machine with that account, and the switch's own words on the glass say so.
+3. **The record carries the command.** Rule 9's line for a shell request holds the command itself and the status it ended with, beside which machine sent it.
+4. **Rule 12 exempts it by name.** One command, one effect cannot hold for a shell. The counterweight: whatever has a known shape becomes a verb of its own, and the shell is for exploration (law 4).
+5. **The glass shows it.** While a sibling has a shell running on a device, that device shows whose it is, and the mark goes when the shell does.
+6. **No grant includes it by default.** A program working for the person (an agent that reads their messages reads other people's words) holds no shell on their other devices unless the person turned that device's shell switch on themselves.
+
+As built in Photon (2026-12-30): the switch is `bridge.shell_verbs` (device-local, never synced), it gates the shell on both of Photon's bridges and root for remote commands, turning either switch off ends the shells then open, and the mark is a line on the Security page with a toast at a shell's first command. A mark on the front page is not built.
+A production ferros device may offer no shell verbs at all; that is ferros's to say.
+

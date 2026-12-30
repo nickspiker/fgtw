@@ -161,5 +161,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root pour les commandes à distance est activé"),
         Msg::SecRootOff => o.write_str("Root pour les commandes à distance est désactivé"),
         Msg::SecRootRefused => o.write_str("Cet ordinateur n'a pas accordé root"),
+        Msg::SecShell { on } => o.write_str(if on { "shell à distance : activé" } else { "shell à distance : désactivé" }),
+        Msg::SecShellHint => o.write_str("Permet à tes autres appareils d'exécuter n'importe quelle commande sur cet ordinateur, en ton nom. C'est tout ce que ton compte peut faire ici, alors ne l'active que si tu fais confiance à chacun de tes appareils comme à celui-ci. Il lui faut le contrôle à distance. Désactivé tant que tu ne l'actives pas ici avec ton handle, et chaque commande est écrite dans le journal de cet appareil."),
+        Msg::SecShellEnableAsk => o.write_str("Écris ton handle pour ACTIVER le shell à distance. Après ça, tes autres appareils peuvent exécuter n'importe quelle commande sur cet ordinateur en ton nom."),
+        Msg::SecShellDisableAsk => o.write_str("Écris ton handle pour désactiver le shell à distance :"),
+        Msg::SecShellOn => o.write_str("Le shell à distance est activé"),
+        Msg::SecShellOff => o.write_str("Le shell à distance est désactivé"),
+        Msg::SecShellOpen(n) => write!(o, "{n} a un shell ouvert ici"),
     }
 }

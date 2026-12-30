@@ -152,5 +152,12 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::SecRootOn => o.write_str("Root per i comandi remoti è attivo"),
         Msg::SecRootOff => o.write_str("Root per i comandi remoti è disattivato"),
         Msg::SecRootRefused => o.write_str("Questo computer non ha concesso root"),
+        Msg::SecShell { on } => o.write_str(if on { "shell remota: attiva" } else { "shell remota: disattivata" }),
+        Msg::SecShellHint => o.write_str("Permette agli altri tuoi dispositivi di eseguire qualsiasi comando su questo computer, come te. È tutto ciò che il tuo account può fare qui, quindi attivala solo se ti fidi di ogni tuo dispositivo come di questo. Richiede il controllo remoto. Disattivata finché non la attivi qui con il tuo handle, e ogni comando viene scritto nel registro di questo dispositivo."),
+        Msg::SecShellEnableAsk => o.write_str("Scrivi il tuo handle per ATTIVARE la shell remota. Dopo, gli altri tuoi dispositivi potranno eseguire qualsiasi comando su questo computer come te."),
+        Msg::SecShellDisableAsk => o.write_str("Scrivi il tuo handle per disattivare la shell remota:"),
+        Msg::SecShellOn => o.write_str("La shell remota è attiva"),
+        Msg::SecShellOff => o.write_str("La shell remota è disattivata"),
+        Msg::SecShellOpen(n) => write!(o, "{n} ha una shell aperta qui"),
     }
 }
