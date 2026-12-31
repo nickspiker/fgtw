@@ -370,6 +370,10 @@ pub enum Msg<'a> {
     JoinTogether,
     /// ferros's (9c987372). Wrapping. The button behind which the words wait (never shown by default: shoulder surfing); pressing it also gives fgtw.org's registry the request.
     JoinShowWords,
+    /// Photon's (2026-12-31). Wrapping, one forced break. On the joining device: a device of the fleet heard on this network has not declared the key every build since the lattice move declares, so it cannot read this device's request.
+    JoinOldDevice,
+    /// Photon's (2026-12-31). Wrapping, one forced break. On the adding device: a tap was read and no request held matches it.
+    TapNoRequest,
     /// Wrapping. After Remove: the handle is asked for.
     RemoveTypeHandle,
     /// One-line. The button that sends the removal once the handle is typed.
@@ -591,6 +595,8 @@ mod tests {
         add(Msg::JoinConfirmYes, 0, false);
         add(Msg::JoinTogether, 0, false);
         add(Msg::JoinShowWords, 0, false);
+        add(Msg::JoinOldDevice, 0, false);
+        add(Msg::TapNoRequest, 0, false);
         add(Msg::RemoveTypeHandle, 0, false);
         add(Msg::UnbindPill, 0, true);
         add(Msg::RemoveHandleWrong, 0, false);

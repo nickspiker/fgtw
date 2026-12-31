@@ -107,6 +107,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Sim, eu realmente quero adicionar este dispositivo, esta é a minha identidade e não é um erro de digitação"),
         Msg::JoinTogether => o.write_str("Junte os dois dispositivos, com a tela do outro ligada e a página da frota aberta, no Photon ou no ferros.\nOu toque no nome deste dispositivo nessa página e depois no botão verde."),
         Msg::JoinShowWords => o.write_str("Fora de alcance? Mostrar palavras para copiar/colar ou ditar"),
+        Msg::JoinOldDevice => o.write_str("Seu outro dispositivo aqui tem uma versão mais antiga e não pode adicionar este.\nAtualize-o e tente de novo."),
+        Msg::TapNoRequest => o.write_str("O pedido daquele dispositivo não chegou a este.\nColoque os dois na mesma rede e atualize ambos."),
         Msg::RemoveTypeHandle => o.write_str("Digite seu handle para remover este dispositivo e depois toque em desvincular."),
         Msg::UnbindPill => o.write_str("desvincular"),
         Msg::RemoveHandleWrong => o.write_str("Esse não é o handle desta identidade. Nada foi enviado."),

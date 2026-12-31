@@ -108,6 +108,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Ndiyo, kweli nataka kuongeza kifaa hiki, huu ni utambulisho wangu na si kosa la kuandika"),
         Msg::JoinTogether => o.write_str("Weka vifaa viwili pamoja, skrini ya kingine ikiwa imewashwa na ukurasa wake wa kundi ukiwa wazi, katika Photon au ferros.\nAu gusa jina la kifaa hiki kwenye ukurasa huo, kisha kitufe chake cha kijani."),
         Msg::JoinShowWords => o.write_str("Haupo karibu? Onyesha maneno ya kunakili/kubandika au kuyasoma kwa sauti"),
+        Msg::JoinOldDevice => o.write_str("Kifaa chako kingine hapa kina toleo la zamani na hakiwezi kuongeza hiki.\nKisasishe, kisha ujaribu tena."),
+        Msg::TapNoRequest => o.write_str("Ombi la kifaa kile halijafika kwenye hiki.\nViweke vyote viwili kwenye mtandao mmoja na uvisasishe vyote."),
         Msg::RemoveTypeHandle => o.write_str("Andika handle yako ili kuondoa kifaa hiki, kisha bonyeza tenganisha."),
         Msg::UnbindPill => o.write_str("tenganisha"),
         Msg::RemoveHandleWrong => o.write_str("Hiyo si handle ya utambulisho huu. Hakuna kilichotumwa."),

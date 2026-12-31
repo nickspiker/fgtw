@@ -127,6 +127,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Tak, naprawdę chcę dodać to urządzenie, to moja tożsamość, a nie literówka"),
         Msg::JoinTogether => o.write_str("Zbliż oba urządzenia, ekran drugiego włączony i otwarta jego strona floty, w Photon lub ferros.\nAlbo dotknij nazwy tego urządzenia na tamtej stronie, potem jego zielonego przycisku."),
         Msg::JoinShowWords => o.write_str("Poza zasięgiem? Pokaż słowa do skopiowania/wklejenia lub podyktowania"),
+        Msg::JoinOldDevice => o.write_str("Twoje drugie urządzenie tutaj ma starszą wersję i nie może dodać tego.\nZaktualizuj je, a potem spróbuj ponownie."),
+        Msg::TapNoRequest => o.write_str("Prośba tamtego urządzenia nie dotarła do tego.\nPołącz oba z tą samą siecią i zaktualizuj oba."),
         Msg::RemoveTypeHandle => o.write_str("Wpisz swój handle, aby usunąć to urządzenie, potem naciśnij odwiąż."),
         Msg::UnbindPill => o.write_str("odwiąż"),
         Msg::RemoveHandleWrong => o.write_str("To nie jest handle tej tożsamości. Nic nie wysłano."),

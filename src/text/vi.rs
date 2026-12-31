@@ -107,6 +107,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Có, tôi thật sự muốn thêm thiết bị này, đây là danh tính của tôi và không phải lỗi gõ"),
         Msg::JoinTogether => o.write_str("Đặt hai thiết bị sát nhau, màn hình của thiết bị kia bật và trang đội của nó đang mở, trong Photon hoặc ferros.\nHoặc chạm vào tên thiết bị này trên trang đó, rồi chạm nút xanh lá của nó."),
         Msg::JoinShowWords => o.write_str("Không ở gần? Hiện các từ để sao chép/dán hoặc đọc"),
+        Msg::JoinOldDevice => o.write_str("Thiết bị kia của bạn ở đây đang dùng phiên bản cũ và không thể thêm thiết bị này.\nHãy cập nhật nó rồi thử lại."),
+        Msg::TapNoRequest => o.write_str("Yêu cầu của thiết bị đó chưa tới thiết bị này.\nHãy cho cả hai vào cùng một mạng và cập nhật cả hai."),
         Msg::RemoveTypeHandle => o.write_str("Nhập handle của bạn để gỡ thiết bị này, rồi nhấn hủy liên kết."),
         Msg::UnbindPill => o.write_str("hủy liên kết"),
         Msg::RemoveHandleWrong => o.write_str("Đó không phải handle của danh tính này. Chưa gửi gì cả."),

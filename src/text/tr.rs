@@ -108,6 +108,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Evet, bu cihazı gerçekten eklemek istiyorum, bu benim kimliğim ve yazım hatası değil"),
         Msg::JoinTogether => o.write_str("İki cihazı birbirine yaklaştır, diğerinin ekranı açık ve filo sayfası açık olsun, Photon veya ferros'ta.\nYa da o sayfada bu cihazın adına dokun, sonra yeşil düğmesine."),
         Msg::JoinShowWords => o.write_str("Menzilde değil mi? Kopyalayıp yapıştırmak veya dikte etmek için kelimeleri göster"),
+        Msg::JoinOldDevice => o.write_str("Buradaki diğer cihazında eski bir sürüm var ve bu cihazı ekleyemiyor.\nOnu güncelle, sonra yeniden dene."),
+        Msg::TapNoRequest => o.write_str("O cihazın isteği buna ulaşmadı.\nİkisini aynı ağa bağla ve ikisini de güncelle."),
         Msg::RemoveTypeHandle => o.write_str("Bu cihazı kaldırmak için handle'ını yaz, sonra bağı çöz'e bas."),
         Msg::UnbindPill => o.write_str("bağı çöz"),
         Msg::RemoveHandleWrong => o.write_str("Bu, bu kimliğin handle'ı değil. Hiçbir şey gönderilmedi."),

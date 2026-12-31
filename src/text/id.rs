@@ -108,6 +108,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Ya, saya sungguh ingin menambahkan perangkat ini, ini identitas saya dan bukan salah ketik"),
         Msg::JoinTogether => o.write_str("Dekatkan kedua perangkat, layar perangkat yang lain menyala dan halaman armadanya terbuka, di Photon atau ferros.\nAtau sentuh nama perangkat ini di halaman itu, lalu tombol hijaunya."),
         Msg::JoinShowWords => o.write_str("Tidak dalam jangkauan? Tampilkan kata untuk disalin/ditempel atau didiktekan"),
+        Msg::JoinOldDevice => o.write_str("Perangkatmu yang lain di sini memakai versi lama dan tidak bisa menambahkan perangkat ini.\nPerbarui perangkat itu, lalu coba lagi."),
+        Msg::TapNoRequest => o.write_str("Permintaan perangkat itu belum sampai ke perangkat ini.\nHubungkan keduanya ke jaringan yang sama dan perbarui keduanya."),
         Msg::RemoveTypeHandle => o.write_str("Ketik handle-mu untuk melepas perangkat ini, lalu tekan lepas ikatan."),
         Msg::UnbindPill => o.write_str("lepas ikatan"),
         Msg::RemoveHandleWrong => o.write_str("Itu bukan handle identitas ini. Tidak ada yang dikirim."),

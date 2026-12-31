@@ -107,6 +107,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Oo, gusto ko talagang idagdag ang device na ito, ito ang aking pagkakakilanlan at hindi typo"),
         Msg::JoinTogether => o.write_str("Pagdikitin ang dalawang device, nakabukas ang screen ng isa at ang pahina ng armada nito, sa Photon o ferros.\nO pindutin ang pangalan ng device na ito sa pahinang iyon, saka ang berdeng button nito."),
         Msg::JoinShowWords => o.write_str("Wala sa abot? Ipakita ang mga salita para kopyahin/i-paste o idikta"),
+        Msg::JoinOldDevice => o.write_str("Mas lumang bersyon ang nasa isa mo pang device dito kaya hindi nito maidaragdag ang device na ito.\nI-update iyon, saka subukan ulit."),
+        Msg::TapNoRequest => o.write_str("Hindi pa nakararating dito ang hiling ng device na iyon.\nIlagay ang dalawa sa iisang network at i-update ang pareho."),
         Msg::RemoveTypeHandle => o.write_str("I-type ang iyong handle para alisin ang device na ito, saka pindutin ang i-unbind."),
         Msg::UnbindPill => o.write_str("i-unbind"),
         Msg::RemoveHandleWrong => o.write_str("Hindi iyan ang handle ng pagkakakilanlang ito. Walang naipadala."),

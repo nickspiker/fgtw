@@ -108,6 +108,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Āe, e tino hiahia ana ahau ki te tāpiri i tēnei pūrere, ko tōku tuakiri tēnei, ehara i te hapa patopato"),
         Msg::JoinTogether => o.write_str("Whakatataria ngā pūrere e rua, kia ara te mata o tērā atu, kia tuwhera tōna whārangi kāhui, i Photon, i ferros rānei.\nKo te mea kē, pāwhiria te ingoa o tēnei pūrere i taua whārangi, kātahi ko tōna pātene kākāriki."),
         Msg::JoinShowWords => o.write_str("Kāore i te tata? Whakaaturia ngā kupu hei tārua/whakapiri, hei whakahua rānei"),
+        Msg::JoinOldDevice => o.write_str("He putanga tawhito kei tō pūrere kē i konei, ā, kāore e taea e ia tēnei te tāpiri.\nWhakahōutia tērā, kātahi ka whakamātau anō."),
+        Msg::TapNoRequest => o.write_str("Kāore anō te tono a tērā pūrere kia tae mai ki tēnei.\nWhakaritea kia kotahi te whatunga o ngā mea e rua, ā, whakahōutia ngā mea e rua."),
         Msg::RemoveTypeHandle => o.write_str("Patohia tō handle hei tango i tēnei pūrere, kātahi pēhia wetewete."),
         Msg::UnbindPill => o.write_str("wetewete"),
         Msg::RemoveHandleWrong => o.write_str("Ehara tērā i te handle o tēnei tuakiri. Kāore he mea i tukuna."),

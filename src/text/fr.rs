@@ -116,6 +116,8 @@ pub fn text(m: Msg, o: &mut dyn Write) -> fmt::Result {
         Msg::JoinConfirmYes => o.write_str("Oui, je veux vraiment ajouter cet appareil, c’est bien mon identité et pas une faute de frappe"),
         Msg::JoinTogether => o.write_str("Rapproche les deux appareils, l’écran de l’autre allumé et sa page flotte ouverte, dans Photon ou ferros.\nOu touche le nom de cet appareil sur cette page, puis son bouton vert."),
         Msg::JoinShowWords => o.write_str("Hors de portée ? Afficher les mots à copier/coller ou dicter"),
+        Msg::JoinOldDevice => o.write_str("Ton autre appareil ici a une version plus ancienne et ne peut pas ajouter celui-ci.\nMets-le à jour, puis réessaie."),
+        Msg::TapNoRequest => o.write_str("La demande de cet appareil n'est pas arrivée ici.\nMets les deux sur le même réseau et mets les deux à jour."),
         Msg::RemoveTypeHandle => o.write_str("Tape ton handle pour retirer cet appareil, puis appuie sur délier."),
         Msg::UnbindPill => o.write_str("délier"),
         Msg::RemoveHandleWrong => o.write_str("Ce n\u{2019}est pas le handle de cette identité. Rien n\u{2019}a été envoyé."),
