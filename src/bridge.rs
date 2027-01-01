@@ -448,7 +448,7 @@ pub fn welcome(signer: &impl FleetSigner, chain: &MembershipBlob, epoch_pub: &Ke
     let eggs = signer.eggs(&answer, chain.declared_mask(&me));
     let bytes = doc(WELCOME, vec![("xk".to_string(), VsfType::kx(public.to_vec())), ("eggs".to_string(), VsfType::ge(pq::eggs_to_bytes(&eggs)))])?;
     let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(operator_x)).to_bytes();
-    Ok((Host { keys: Keys::derive(&shared, &digest, &answer), expect: 0 }, operator, bytes))
+    Ok((Host { keys: Keys::derive(&shared, &digest, &answer), expect: 0, last: None }, operator, bytes))
 }
 
 impl Opening {
@@ -603,9 +603,20 @@ pub struct Hit {
 pub struct Host {
     keys: Keys,
     expect: u64,
+    /// The count and the 256 bits of the last request taken, so its second copy can be told from a miss ([`Host::repeated`]).
+    last: Option<(u64, [u8; 32])>,
 }
 
 impl Host {
+    /// Whether `request` is the last request taken, arriving again: a carrier that sends one document down two paths delivers it twice.
+    /// A host asks this before [`Host::take`] and says nothing to a repeat.
+    /// Taken, the repeat is a miss at the count the operator still waits on, and that miss can reach the operator before the real answer: it then reports no such verb, drops the request, never counts the real answer, and asks every later request one count behind (field 2027-01-01, a Photon working a Photon).
+    pub fn repeated(&self, request: &[u8]) -> bool {
+        let Ok(s) = section(request, ASK) else { return false };
+        let (Ok(count), Ok(bits)) = (count_of(&s), field32(&s, "c")) else { return false };
+        self.last == Some((count, bits))
+    }
+
     /// TAKE A REQUEST against `table`, the verbs this host offers this operator now. Nothing is parsed out of the 256 bits: each row's request at the expected count is computed and compared, and one matches or none does.
     /// A hit uses the count; `Err` carries the one answer every miss gets, and uses nothing.
     pub fn take(&mut self, table: &[Verb], request: &[u8]) -> Result<Hit, Vec<u8>> {
@@ -625,6 +636,7 @@ impl Host {
             let id = verb.id();
             if ask_bits(&self.keys.ask, count, &id, &name) == bits {
                 self.expect += 1;
+                self.last = Some((count, bits));
                 return Ok(Hit { count, verb: id, argument });
             }
         }
@@ -1673,7 +1685,9 @@ mod tests {
     fn a_request_is_good_once_at_one_count_in_one_session() {
         let (operator, mut host) = open_session();
         let asked = operator.ask(verb("restart").unwrap(), None).unwrap();
+        assert!(!host.repeated(&asked.request), "not yet taken, it is no repeat");
         assert!(host.take(&on(), &asked.request).is_ok());
+        assert!(host.repeated(&asked.request), "the request just taken, arriving again, is a repeat the host stays silent on");
         assert!(host.take(&on(), &asked.request).is_err(), "sent again, it names nothing");
         // Another session between the same two devices has other keys: the same bytes name nothing there.
         let (_, mut other_host) = open_session();
